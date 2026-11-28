@@ -1,0 +1,35 @@
+name: Servidor LAN
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar servidor (Windows)
+        working-directory: engine/src/OpenGMK
+        run: cargo build --release -p reloaded-online --bin reloaded-online-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: servidor-lan-windows
+          path: engine/src/OpenGMK/target/release/reloaded-online-server.exe
+
+  termux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar servidor (Android/Termux)
+        working-directory: engine/src/OpenGMK
+        run: |
+          rustup target add aarch64-linux-android
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          cargo build --release --target aarch64-linux-android -p reloaded-online --bin reloaded-online-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: servidor-lan-termux
+          path: engine/src/OpenGMK/target/aarch64-linux-android/release/reloaded-online-server

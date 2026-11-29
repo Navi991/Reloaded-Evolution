@@ -1,0 +1,57 @@
+name: APK Navilan 3
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: "27.2.12479018"
+  RUST_VERSION: "1.99.0"
+
+jobs:
+  apk:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Parches NJ-Lan
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/nj"
+          cat $(ls -v nj-lan3/p*.b64) | tr -d "\n\r " | base64 -d | tar -xz -C "$RUNNER_TEMP/nj"
+          python3 -m pip install --quiet --user pillow
+          python3 "$RUNNER_TEMP/nj/patch.py"
+          python3 nj-lan2/icono.py
+      - name: SDK y NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" "ndk;${NDK_VERSION}"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - name: Rust
+        run: |
+          rustup toolchain install "${RUST_VERSION}" --profile minimal
+          rustup target add --toolchain "${RUST_VERSION}" aarch64-linux-android
+          cargo +"${RUST_VERSION}" install cargo-ndk --version 3.5.4 --locked
+      - name: Motor
+        working-directory: engine/src/OpenGMK
+        run: cargo +"${RUST_VERSION}" ndk -t arm64-v8a --platform 29 build -p gm8emulator --release --features backend-wgpu
+      - name: APK
+        run: |
+          set -e
+          install -D -m 0644 engine/src/OpenGMK/target/aarch64-linux-android/release/libgm8emulator.so androidApp/src/main/jniLibs/arm64-v8a/libgm8emulator.so
+          ./gradlew --no-daemon :androidApp:assembleRelease -PtargetAbi=arm64-v8a
+          mkdir -p dist
+          cp "$(ls androidApp/build/outputs/apk/release/*.apk | head -1)" dist/reloaded-navilan.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reloaded-navilan
+          path: dist/reloaded-navilan.apk

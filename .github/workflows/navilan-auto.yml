@@ -7,7 +7,7 @@ on:
       - navilan.tgz
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   NDK_VERSION: "27.2.12479018"
@@ -56,3 +56,14 @@ jobs:
         with:
           name: reloaded-navilan
           path: dist/reloaded-navilan.apk
+      - name: Publicar APK en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          VER=$(grep -oP 'versionName = "\K[^"]+' androidApp/build.gradle.kts || echo dev)
+          TAG="v${VER}-${{ github.run_number }}"
+          gh release create "$TAG" dist/reloaded-navilan.apk \
+            --title "Reloaded Evolution ${VER}" \
+            --notes "APK listo para instalar (compilacion ${{ github.run_number }})." \
+            --latest

@@ -1,0 +1,1 @@
+if(ex(«ObjetoEnMochila»,658))return 9; return 0; 

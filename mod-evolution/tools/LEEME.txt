@@ -1,0 +1,7 @@
+Herramientas para pasar el mod de 1.9.2.2 a otra versión del juego.
+Necesitan los volcados (dump/old, dump/mod, dump/new: index.txt + scripts/*.gml) hechos con el
+dumper sobre gm8exe. build.py OUT genera OUT/scripts: aplica los cambios del mod (old -> mod) a la
+versión nueva por anclas de contexto (transplant.py), lo contrasta con diff3 (port.py), traduce las
+llamadas a scripts del juego al número nuevo y deja las Gx por nombre. hand/ son scripts reescritos
+a mano (sin la historia). modcheck_test.rs se pega al final de gm8emulator/src/mods.rs para compilar
+todos los scripts del mod contra el exe (MODCHECK_EXE, MODCHECK_DIR) con cargo test --lib zz_check.

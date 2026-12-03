@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.CatchingPokemon
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
@@ -79,6 +80,7 @@ fun LiquidSettingsScreen(
     onAbout: () -> Unit,
     onSaves: () -> Unit,
     onMods: () -> Unit,
+    onEvoMods: () -> Unit = {},
     onTouch: () -> Unit,
     onControls: () -> Unit,
     onFps: () -> Unit,
@@ -185,6 +187,13 @@ fun LiquidSettingsScreen(
                     launcherStrings(settings.language).shadersTitle,
                     launcherStrings(settings.language).shadersRowSubtitle,
                     onClick = onMods,
+                )
+                HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                LiquidRow(
+                    Icons.Filled.Extension,
+                    "Mods",
+                    tr("Instala, activa y exporta mods de contenido", "Install, enable and export content mods", "Instale, ative e exporte mods de conteúdo"),
+                    onClick = onEvoMods,
                 )
                 HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 LiquidRow(

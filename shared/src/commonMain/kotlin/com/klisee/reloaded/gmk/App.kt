@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.CatchingPokemon
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
@@ -333,7 +334,7 @@ fun App(
                 Pushed.Shaders -> ModsScreen(
                     repo = repo,
                     settings = settings,
-                    onBack = { pushed = Pushed.Mods },
+                    onBack = { pushed = null },
                 )
                 Pushed.Online -> OnlineScreen(engine = onlineEngine, repo = repo, onLaunch = onLaunch, onBack = { pushed = null })
                 Pushed.Touch -> TouchScreen(
@@ -440,7 +441,8 @@ fun App(
                     onLogs = { goTo(AppTab.Logs) },
                     onAbout = { pushed = Pushed.About },
                     onSaves = { pushed = Pushed.Saves },
-                    onMods = { pushed = Pushed.Mods },
+                    onMods = { pushed = Pushed.Shaders },
+                    onEvoMods = { pushed = Pushed.Mods },
                     onTouch = { pushed = Pushed.Touch },
                     onControls = { pushed = Pushed.Controls },
                     onFps = { pushed = Pushed.Fps },
@@ -2935,6 +2937,8 @@ private fun SettingsScreen(
     onAbout: () -> Unit,
     onSaves: () -> Unit,
     onMods: () -> Unit,
+    /** Reloaded Evolution: mods de contenido (los shaders van por onMods). */
+    onEvoMods: () -> Unit = {},
     onTouch: () -> Unit,
     onControls: () -> Unit,
     onFps: () -> Unit,
@@ -2967,6 +2971,7 @@ private fun SettingsScreen(
             onAbout = onAbout,
             onSaves = onSaves,
             onMods = onMods,
+            onEvoMods = onEvoMods,
             onTouch = onTouch,
             onControls = onControls,
             onFps = onFps,
@@ -2986,6 +2991,7 @@ private fun SettingsScreen(
             onAbout = onAbout,
             onSaves = onSaves,
             onMods = onMods,
+            onEvoMods = onEvoMods,
             onTouch = onTouch,
             onControls = onControls,
             onFps = onFps,
@@ -3090,6 +3096,8 @@ private fun MaterialSettingsScreen(
     onAbout: () -> Unit,
     onSaves: () -> Unit,
     onMods: () -> Unit,
+    /** Reloaded Evolution: mods de contenido (los shaders van por onMods). */
+    onEvoMods: () -> Unit = {},
     onTouch: () -> Unit,
     onControls: () -> Unit,
     onFps: () -> Unit,
@@ -3271,6 +3279,13 @@ private fun MaterialSettingsScreen(
                                     )
                                     PcSettingsDivider()
                                     PcSettingRow(
+                                        Icons.Filled.Extension,
+                                        "Mods",
+                                        tr("Instala, activa y exporta mods de contenido", "Install, enable and export content mods", "Instale, ative e exporte mods de conteúdo"),
+                                        onClick = onEvoMods,
+                                    )
+                                    PcSettingsDivider()
+                                    PcSettingRow(
                                         Icons.Filled.Save,
                                         tr("Mis partidas", "My saves", "Meus jogos salvos"),
                                         if (installed == null) tr("El juego no está instalado", "The game is not installed", "O jogo não está instalado") else tr("Consulta, importa y exporta tus partidas", "View, import and export your saves", "Veja, importe e exporte seus jogos salvos"),
@@ -3401,6 +3416,18 @@ private fun MaterialSettingsScreen(
         ) {
             Spacer(Modifier.height(4.dp))
 
+            MaterialSettingsSection(tr("Partidas", "Saves", "Jogos salvos")) {
+                MaterialSettingRow(
+                    icon = Icons.Filled.Save,
+                    title = tr("Mis partidas", "My saves", "Meus jogos salvos"),
+                    subtitle = if (installed == null) tr("El juego no está instalado", "The game is not installed", "O jogo não está instalado") else tr("Consulta, importa y exporta tus partidas", "View, import and export your saves", "Veja, importe e exporte seus jogos salvos"),
+                    iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    enabled = installed != null,
+                    onClick = onSaves,
+                )
+            }
+
             MaterialSettingsSection(tr("Juego", "Game", "Jogo")) {
                 if (installed == null) {
                     MaterialSettingRow(
@@ -3429,14 +3456,6 @@ private fun MaterialSettingsScreen(
                         subtitle = formatDate(installed.installedAt),
                         iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
                         iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                    MaterialSettingDivider()
-                    MaterialSettingRow(
-                        icon = Icons.Filled.Delete,
-                        title = tr("Borrar el juego", "Delete the game", "Excluir o jogo"),
-                        subtitle = tr("Libera ${formatBytes(installed.sizeBytes)}", "Frees ${formatBytes(installed.sizeBytes)}", "Libera ${formatBytes(installed.sizeBytes)}"),
-                        destructive = true,
-                        onClick = { confirmingDelete = true },
                     )
                 }
             }
@@ -3482,13 +3501,12 @@ private fun MaterialSettingsScreen(
                 )
                 MaterialSettingDivider()
                 MaterialSettingRow(
-                    icon = Icons.Filled.Save,
-                    title = tr("Mis partidas", "My saves", "Meus jogos salvos"),
-                    subtitle = if (installed == null) tr("El juego no está instalado", "The game is not installed", "O jogo não está instalado") else tr("Consulta, importa y exporta tus partidas", "View, import and export your saves", "Veja, importe e exporte seus jogos salvos"),
-                    iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    enabled = installed != null,
-                    onClick = onSaves,
+                    icon = Icons.Filled.Extension,
+                    title = "Mods",
+                    subtitle = tr("Instala, activa y exporta mods de contenido", "Install, enable and export content mods", "Instale, ative e exporte mods de conteúdo"),
+                    iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    onClick = onEvoMods,
                 )
             }
 
@@ -3536,6 +3554,18 @@ private fun MaterialSettingsScreen(
                     iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                     onClick = onAbout,
                 )
+            }
+
+            installed?.let { game ->
+                MaterialSettingsSection(tr("Borrar", "Delete", "Excluir")) {
+                    MaterialSettingRow(
+                        icon = Icons.Filled.Delete,
+                        title = tr("Borrar el juego", "Delete the game", "Excluir o jogo"),
+                        subtitle = tr("Libera ${formatBytes(game.sizeBytes)}", "Frees ${formatBytes(game.sizeBytes)}", "Libera ${formatBytes(game.sizeBytes)}"),
+                        destructive = true,
+                        onClick = { confirmingDelete = true },
+                    )
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -4187,7 +4217,6 @@ private fun EvolutionModsScreen(
                 colors = reloadedTopBarColors(),
                 title = { Text("Mods", modifier = Modifier.padding(start = 2.dp)) },
                 navigationIcon = { onBack?.let { ReloadedBackButton(it) } },
-                actions = { TextButton(onClick = onShaders) { Text("Shaders") } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar, modifier = Modifier.padding(bottom = 16.dp)) },

@@ -4206,7 +4206,7 @@ private fun EvolutionModsScreen(
     onBack: (() -> Unit)?,
 ) {
     var revision by remember { mutableStateOf(0) }
-    var enabled by remember(revision) { mutableStateOf(repo.modsEnabled()) }
+    var enabled by remember(revision) { mutableStateOf(repo.contentModsEnabled()) }
     val mods = remember(revision) { repo.mods().filter { repo.isContentMod(it) } }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -4236,7 +4236,7 @@ private fun EvolutionModsScreen(
                     index = 0,
                     onCheckedChange = {
                         enabled = it
-                        repo.setModsEnabled(it)
+                        repo.setContentModsEnabled(it)
                         revision++
                     },
                 )

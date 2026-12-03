@@ -56,7 +56,7 @@ class GameRepository(
     }.getOrDefault("")
 
     fun njEvolutionActive(): Boolean =
-        modsEnabled() && mods().any { it.enabled && njModFamily(it.manifest) == "evolution" }
+        contentModsEnabled() && mods().any { it.enabled && njModFamily(it.manifest) == "evolution" }
 
     @Synchronized
     fun njSyncSaves(): String {
@@ -193,8 +193,27 @@ class GameRepository(
         return File(mods, "enabled.flag").isFile && !File(mods, "disabled.flag").isFile
     }
 
+    /** Interruptor de los mods de contenido, independiente del de los shaders. */
+    fun contentModsEnabled(): Boolean {
+        val mods = File(gameDir, "mods")
+        if (File(mods, "content-disabled.flag").isFile) return false
+        if (File(mods, "content-enabled.flag").isFile) return true
+        return modsEnabled()
+    }
+
+    fun setContentModsEnabled(enabled: Boolean) {
+        val mods = File(gameDir, "mods").apply { mkdirs() }
+        File(mods, if (enabled) "content-disabled.flag" else "content-enabled.flag").delete()
+        File(mods, if (enabled) "content-enabled.flag" else "content-disabled.flag").writeText("1")
+        runCatching { njSyncSaves() }
+    }
+
     fun setModsEnabled(enabled: Boolean) {
         val mods = File(gameDir, "mods").apply { mkdirs() }
+        // Los mods de contenido guardan su propio estado antes de tocar el de los shaders.
+        if (!File(mods, "content-enabled.flag").isFile && !File(mods, "content-disabled.flag").isFile) {
+            File(mods, if (modsEnabled()) "content-enabled.flag" else "content-disabled.flag").writeText("1")
+        }
         val enabledFlag = File(mods, "enabled.flag")
         val disabledFlag = File(mods, "disabled.flag")
         if (enabled) {

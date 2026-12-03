@@ -242,6 +242,19 @@ fn master_enabled(root: &Path) -> bool {
     mods.join("enabled.flag").is_file() && !mods.join("disabled.flag").is_file()
 }
 
+/// Interruptor de los mods de contenido, aparte del de los shaders. Si aún no se ha tocado,
+/// sigue al interruptor general para que nadie pierda su estado al actualizar.
+pub fn content_enabled(root: &Path) -> bool {
+    let mods = root.join("mods");
+    if mods.join("content-disabled.flag").is_file() {
+        return false
+    }
+    if mods.join("content-enabled.flag").is_file() {
+        return true
+    }
+    master_enabled(root)
+}
+
 pub fn prepare(game_directory: &str) {
     if let Err(err) = try_prepare(Path::new(game_directory)) {
         eprintln!("[mods] error: {}", err);
@@ -257,6 +270,7 @@ fn try_prepare(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let lang = game_language(root);
 
     let master_enabled = master_enabled(root);
+    let content_enabled = content_enabled(root);
     let backup_root = mods_dir.join(".backup");
     let mut mods = Vec::new();
     for entry in fs::read_dir(&mods_dir)? {
@@ -287,7 +301,7 @@ fn try_prepare(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
     for entry in &mods {
         if entry.content {
-            if master_enabled && entry.enabled {
+            if content_enabled && entry.enabled {
                 let backup = backup_root.join(&entry.id);
                 let installed = apply_overlay(&entry.path, root, &backup)?;
                 let scripts = load_scripts(&entry.path)?;

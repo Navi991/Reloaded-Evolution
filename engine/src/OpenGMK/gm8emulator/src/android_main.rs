@@ -2016,7 +2016,7 @@ fn nj_mod_exe(original: &Path) -> Option<PathBuf> {
     let game_dir = original.parent()?;
     let mods = game_dir.join("mods");
     let dest = game_dir.join("navilan-mod-online.exe");
-    let master = mods.join("enabled.flag").is_file() && !mods.join("disabled.flag").is_file();
+    let master = crate::mods::content_enabled(game_dir);
     if !master {
         let _ = fs::remove_file(&dest);
         if let Ok(mut guard) = crate::reloaded_online::NJ_MOD_NAME.lock() {

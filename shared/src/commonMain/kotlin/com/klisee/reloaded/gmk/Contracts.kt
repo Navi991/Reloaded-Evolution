@@ -120,6 +120,9 @@ interface GameStore {
     fun modsEnabled(): Boolean
     fun mods(): List<ModEntry>
     fun setModsEnabled(enabled: Boolean)
+    /** Reloaded Evolution: interruptor de los mods de contenido, aparte del de los shaders. */
+    fun contentModsEnabled(): Boolean = modsEnabled()
+    fun setContentModsEnabled(enabled: Boolean) = setModsEnabled(enabled)
     fun importMod(file: PickedFile): Result<String> = Result.failure(IllegalStateException("No disponible."))
     /** Reloaded Evolution: true si es un mod de contenido (data/, scripts/ o exe=) y no un shader. */
     fun isContentMod(entry: ModEntry): Boolean = false

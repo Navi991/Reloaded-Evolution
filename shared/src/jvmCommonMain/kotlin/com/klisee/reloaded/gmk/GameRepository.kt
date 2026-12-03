@@ -451,7 +451,9 @@ class GameRepository(
 
     /** Dibujo grande de la skin: los entrenadores (11-372 en 1.9.3) estan en data/trainer/<n>.gif. */
     fun skinPreview(skin: Int): String? {
-        File(gameDir, "data/cache/ui/skin_$skin.png").takeIf { it.isFile }?.let { return it.absolutePath }
+        // Los dibujos grandes que saca el motor (skin_<n>.png) solo valen para 359-372: los de 348-361
+        // que dejó una versión anterior (numeración de 1.9.2.2) se ignoran para no enseñar otro personaje.
+        if (skin in 359..372) File(gameDir, "data/cache/ui/skin_$skin.png").takeIf { it.isFile }?.let { return it.absolutePath }
         if (skin in 1..10) {
             return File(gameDir, "data/cache/ui/base_$skin.png").takeIf { it.isFile }?.absolutePath
         }

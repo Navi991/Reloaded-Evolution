@@ -8544,7 +8544,7 @@ impl Game {
         }
         let unsaved = NJ_SKIN_APPLIED.lock().ok().and_then(|g| *g).map_or(false, |(s, m)| s == slot && m == mtime);
         if !unsaved {
-            // La skin actual, para que la app la muestre (1-10 personajes base, 11-361 entrenadores).
+            // La skin actual, para que la app la muestre (1-10 personajes base, 11-372 entrenadores en 1.9.3).
             let prota = self.global_real(f3r::global::PROTA_INDEX, 0) as i32;
             let skin = if prota >= 0 && prota < 10 { prota + 1 } else { 10 + self.player_char2_real().floor() as i32 };
             let dir = std::path::PathBuf::from(self.program_directory.decode_utf8().into_owned());
@@ -8805,7 +8805,7 @@ impl Game {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&old);
         let Ok(skin) = text.trim().parse::<i32>() else { return };
-        if !(1..=361).contains(&skin) {
+        if !(1..=372).contains(&skin) {
             return
         }
         let (character, custom) = if skin <= 10 { (skin - 1, 1) } else { (10, skin - 10) };
@@ -8947,11 +8947,13 @@ impl Game {
             b"spr_Ash", b"spr_Gary", b"spr_Oro", b"spr_Kris", b"spr_Aura",
             b"spr_Bruno1", b"spr_Maya", b"spr_Leon", b"spr_big_Kate", b"spr_big_Mark",
         ];
+        // 1.9.3 metió 11 entrenadores nuevos (207-217) en medio de la lista del truco CARA,
+        // así que estas skins se corren 11 puestos (antes 348-361).
         const EXTRA: [(i32, &[u8]); 14] = [
-            (348, b"spr_GreyBig"), (349, b"spr_VioletteBig"), (350, b"spr_AlfredBig"), (351, b"spr_LuceroBig"),
-            (352, b"spr_KimBig"), (353, b"spr_SashaBig"), (354, b"spr_NadiaBig"), (355, b"spr_PeterBig"),
-            (356, b"spr_LilithBig"), (357, b"spr_ReigBig"), (358, b"spr_MontyBig"), (359, b"spr_MellinasBig"),
-            (360, b"spr_MoisesBig"), (361, b"spr_SegovienBig"),
+            (359, b"spr_GreyBig"), (360, b"spr_VioletteBig"), (361, b"spr_AlfredBig"), (362, b"spr_LuceroBig"),
+            (363, b"spr_KimBig"), (364, b"spr_SashaBig"), (365, b"spr_NadiaBig"), (366, b"spr_PeterBig"),
+            (367, b"spr_LilithBig"), (368, b"spr_ReigBig"), (369, b"spr_MontyBig"), (370, b"spr_MellinasBig"),
+            (371, b"spr_MoisesBig"), (372, b"spr_SegovienBig"),
         ];
         {
             let dir = std::path::PathBuf::from(self.program_directory.decode_utf8().into_owned()).join("data").join("cache").join("ui");

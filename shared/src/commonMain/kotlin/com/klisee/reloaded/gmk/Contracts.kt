@@ -101,7 +101,7 @@ interface GameStore {
     fun slotArt(slot: SaveSlot): SlotArt = SlotArt()
     fun lastSlot(): Int? = null
     fun zibelanMode(): Boolean = false
-    /** Skin de la partida (1-361): la pedida si hay, si no la que tenia al guardar. */
+    /** Skin de la partida (1-372): la pedida si hay, si no la que tenia al guardar. */
     fun skinOf(slot: Int): Int? = null
     fun pendingSkin(slot: Int): Int? = null
     fun skinAvailable(skin: Int): Boolean = false

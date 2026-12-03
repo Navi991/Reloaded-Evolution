@@ -337,10 +337,10 @@ private fun EvoTrainerCard(
     // Siguiente skin con dibujo hacia ese lado (las que no tienen dibujo se saltan).
     fun step(from: Int, dir: Int): Int {
         var n = from
-        repeat(361) {
+        repeat(372) {
             n += dir
-            if (n > 361) n = 1
-            if (n < 1) n = 361
+            if (n > 372) n = 1
+            if (n < 1) n = 372
             if (skinAvailable(n)) return n
         }
         return from
@@ -402,7 +402,7 @@ private fun EvoTrainerCard(
                 Icon(Icons.Filled.Person, contentDescription = null, tint = EvoMuted, modifier = Modifier.size(64.dp))
             }
         }
-        // Selector de skin: numeracion del truco CARA (P1-P10 principales, 1-351 entrenadores).
+        // Selector de skin: numeracion del truco CARA (P1-P10 principales, 1-362 entrenadores en 1.9.3).
         val b = browse
         if (slot != null && b != null) {
             var typed by remember(b) { mutableStateOf(if (b <= 10) "P$b" else (b - 10).toString()) }
@@ -412,7 +412,7 @@ private fun EvoTrainerCard(
                     value = typed,
                     onValueChange = { value ->
                         typed = value.filter { it.isDigit() }.take(3)
-                        typed.toIntOrNull()?.takeIf { it in 1..351 && skinAvailable(it + 10) }?.let { browse = it + 10 }
+                        typed.toIntOrNull()?.takeIf { it in 1..362 && skinAvailable(it + 10) }?.let { browse = it + 10 }
                     },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

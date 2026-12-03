@@ -1,0 +1,1 @@
+if(instance_exists((55))){ with((55)){ if(variable_local_exists("GXDIN")){ GXDIN=0; effmax=1; } } } if(!variable_global_exists("GX_REV"))exit; if(global.GX_REV<0)exit; if(global.indexpkmn[global.GX_REV]>100000)global.indexpkmn[global.GX_REV]=global.GX_REVIDX; global.GX_REV=(-1); 

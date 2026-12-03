@@ -1,0 +1,1 @@
+var C, OR, A; if(!instance_exists(creator))exit; C=creator; OR=make_color_rgb(255,120,30); A=0; if(C.object_index=(0) || C.object_index=(4) || C.object_index=(208) || C.object_index=(1118))A=C.eleva; effect_create_above(ef_ring,C.x,C.y-A,1,OR); effect_create_above(ef_ring,C.x,C.y-A,0,make_color_rgb(255,220,80)); ex(GxTemblor,6,1); 

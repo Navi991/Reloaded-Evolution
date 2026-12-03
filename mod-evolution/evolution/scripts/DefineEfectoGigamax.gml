@@ -1,0 +1,1 @@
+TEAM=(-1); COLOR=6885375; SPRITE_NUBE=(3836); OWNER=(-1); image_speed=0.2; TAM=2; alarm[0]=900;  GX_G=0; GX_POS=(-1); GX_AT=0; GX_PREV=(-1); GX_IDX=(-1); GA=0; GA_OX=0; GA_OY=0; GA_SIL=(-1); GA_OV=(-1); GX_MAXOLD=0; 

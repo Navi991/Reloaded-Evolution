@@ -1,0 +1,1 @@
+return string(global.IV[argument0])+"|"+string(global.info[argument0,0])+"|"+string(global.info[argument0,7])+"|"+string(global.info[argument0,8]); 

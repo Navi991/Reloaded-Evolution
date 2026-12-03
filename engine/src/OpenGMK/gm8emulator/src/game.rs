@@ -712,6 +712,10 @@ impl Game {
             .expect("failed to extract included files");
 
         // Set up a GML compiler
+        // Los mods de contenido se preparan antes de compilar: sus scripts cambian o se añaden aquí.
+        crate::mods::prepare(program_directory);
+        let scripts = crate::mods::append_new_scripts(scripts);
+
         let mut compiler = Compiler::new();
         compiler.reserve_scripts(scripts.iter().flatten().count());
         compiler.reserve_constants(
@@ -1265,7 +1269,7 @@ impl Game {
                 t.map(|b| {
                     let fixed = crate::mods::script_override(&b.name.to_string());
                     let source: &[u8] = match &fixed {
-                        Some(text) => text.as_bytes(),
+                        Some(text) => &text[..],
                         None => &b.source.0,
                     };
                     let compiled = match compiler.compile(source) {
@@ -7064,7 +7068,6 @@ impl Game {
     // Plays the game normally
     pub fn run(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let game_directory = self.decode_str(self.program_directory.as_ref()).into_owned();
-        crate::mods::prepare(&game_directory);
         self.apply_visual_settings(std::path::Path::new(&game_directory));
         self.init()?;
         handle_scene_change!(self);

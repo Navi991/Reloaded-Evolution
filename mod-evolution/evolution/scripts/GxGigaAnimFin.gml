@@ -1,0 +1,1 @@
+var k; view_xview[0]-=GA_OX; view_yview[0]-=GA_OY; GA_OX=0; GA_OY=0; if(GA_SIL!=(-1)){ with(GA_SIL)instance_destroy(); } GA_SIL=(-1); if(GA_OV!=(-1)){ if(instance_exists(GA_OV))GA_OV.RESTA=0.02; } GA_OV=(-1); if(GA>1){ for(k=0;k<6;k+=1){ if(instance_exists(GA_NB[k]))GA_NB[k].RESTA=0.05; } } if(instance_exists(OWNER)){ OWNER.visible=true; OWNER.GX_INVUL=0; } GA=0; 

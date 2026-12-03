@@ -1,0 +1,1 @@
+ex(GxCargar); return global.GX_REGLA; 

@@ -1,0 +1,1 @@
+var p, sh, b; p=argument0; if(p<=100000)return argument0; sh=0; if(ex(6130,p)){p-=1000; sh=1000;} if(p>150000)b=p-150000; else b=p-100000; if(b<=0)return argument0; if(ex(GxForma,b+sh)=argument0)return b+sh; return argument0; 

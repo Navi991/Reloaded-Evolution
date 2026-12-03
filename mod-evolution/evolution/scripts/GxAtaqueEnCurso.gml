@@ -1,0 +1,1 @@
+var r, p; r=false; p=argument0; with((2)){ if(ATACANTE=p)r=true; } with((10)){ if(variable_local_exists("GXFX")){ if(GXFX=6)r=true; } } with((0)){ if(variable_local_exists("GXFS")){ if(ACTUAL=p && (GXFS>0 || GXFC>0))r=true; } } return r; 

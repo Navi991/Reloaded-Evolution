@@ -1,0 +1,1 @@
+ex(GxCargar); if(argument0<0 || argument0>5)return false; if(global.pkmn1[argument0]<=0)return false; return ds_map_exists(global.GX_MAP,ex(GxHuella,argument0)); 

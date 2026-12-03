@@ -1,0 +1,1 @@
+var r, p; r=false; p=argument0; with((1551)){ if(TEAM=1 && GX_POS=p)r=true; } return r; 

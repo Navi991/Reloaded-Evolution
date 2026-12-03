@@ -1,0 +1,1 @@
+if(ex(6710,658))return 9; return 0; 

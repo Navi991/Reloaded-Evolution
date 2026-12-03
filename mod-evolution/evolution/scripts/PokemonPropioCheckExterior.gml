@@ -1,0 +1,1 @@
+if(!instance_exists((14)))exit; if(instance_exists((16)) && global.room_out!=(-1) && !instance_exists((147))){ if(ex(7113,ex(5689,pkmn))>=39 && ex(GxBase,pkmn)=pkmn){ instance_destroy();exit;}} if(!instance_exists((16))){move=false;exit;} move=true; 

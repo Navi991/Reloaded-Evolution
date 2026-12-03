@@ -1,0 +1,1 @@
+var k, f, ruta; ex(GxCargar); k=ex(GxHuella,argument0); if(ds_map_exists(global.GX_MAP,k))exit; ds_map_add(global.GX_MAP,k,1); ruta=working_directory+"\data\partidas\maxisopa.txt"; if(file_exists(ruta))f=file_text_open_append(ruta); else f=file_text_open_write(ruta); file_text_write_string(f,k); file_text_writeln(f); file_text_close(f); 

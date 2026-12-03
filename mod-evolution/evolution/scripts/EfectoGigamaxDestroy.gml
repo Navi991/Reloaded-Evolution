@@ -1,0 +1,1 @@
+if(TEAM=1){ if(variable_global_exists("GX_DPOS")){ if(global.GX_DPOS=GX_POS){ global.GX_DPOS=(-1); show_debug_message("[gx] fin del Dinamax/Giga del puesto "+string(GX_POS)); } } } if(GA>0)ex(GxGigaAnimFin); ex(GxFin); effect_create_above(ef_smokeup,x,y,2,COLOR); if(instance_exists(OWNER)){ var fin; fin=instance_create(x,y,(1978)); fin.OWNER=OWNER;} 

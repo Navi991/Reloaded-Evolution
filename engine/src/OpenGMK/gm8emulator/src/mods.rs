@@ -9,14 +9,43 @@ use std::{
 
 // Reloaded Evolution: mods de contenido (data/ superpuesto, scripts/<Nombre>.gml y exe=). Klisee
 // los quitó en la 1.1.0 al convertir los mods en shaders; aquí conviven con los shaders.
-static SCRIPT_OVERRIDES: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+static SCRIPT_OVERRIDES: OnceLock<RwLock<HashMap<String, Vec<u8>>>> = OnceLock::new();
 
-fn overrides() -> &'static RwLock<HashMap<String, String>> {
+fn overrides() -> &'static RwLock<HashMap<String, Vec<u8>>> {
     SCRIPT_OVERRIDES.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-pub fn script_override(name: &str) -> Option<String> {
+/// Código de un script cambiado por un mod de contenido. Se guarda en bytes tal cual viene del
+/// `.gml` (el juego usa Windows-1252, así que los textos con tildes van en esa codificación).
+pub fn script_override(name: &str) -> Option<Vec<u8>> {
     overrides().read().ok()?.get(name).cloned()
+}
+
+/// Añade al final de la lista los scripts de los mods que no existen en el juego. Se llaman por
+/// su nombre (`ex(GxCargar)`), así que su número no importa y valen para cualquier versión.
+pub fn append_new_scripts(
+    mut scripts: Vec<Option<Box<gm8exe::asset::Script>>>,
+) -> Vec<Option<Box<gm8exe::asset::Script>>> {
+    let map = match overrides().read() {
+        Ok(map) => map.clone(),
+        Err(_) => return scripts,
+    };
+    if map.is_empty() {
+        return scripts
+    }
+    let existing: std::collections::HashSet<Vec<u8>> =
+        scripts.iter().flatten().map(|s| s.name.0.to_vec()).collect();
+    let mut extra: Vec<(&String, &Vec<u8>)> =
+        map.iter().filter(|(name, _)| !existing.contains(name.as_bytes())).collect();
+    extra.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, source) in extra {
+        eprintln!("[mods] script nuevo {} = {}", name, scripts.len());
+        scripts.push(Some(Box::new(gm8exe::asset::Script {
+            name: gm8exe::asset::PascalString(name.as_bytes().into()),
+            source: gm8exe::asset::PascalString(source.clone().into_boxed_slice()),
+        })));
+    }
+    scripts
 }
 
 /// Un mod de contenido trae `data/`, `scripts/` o un `exe=` propio. No es un shader: no cuenta
@@ -1075,7 +1104,7 @@ mod tests {
     }
 }
 
-fn load_scripts(mod_dir: &Path) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
+fn load_scripts(mod_dir: &Path) -> Result<HashMap<String, Vec<u8>>, Box<dyn std::error::Error>> {
     let dir = mod_dir.join("scripts");
     let mut out = HashMap::new();
     if !dir.is_dir() {
@@ -1088,7 +1117,7 @@ fn load_scripts(mod_dir: &Path) -> Result<HashMap<String, String>, Box<dyn std::
             continue;
         }
         let Some(name) = path.file_stem().and_then(|x| x.to_str()) else { continue };
-        out.insert(name.to_string(), fs::read_to_string(path)?);
+        out.insert(name.to_string(), fs::read(path)?);
     }
     Ok(out)
 }

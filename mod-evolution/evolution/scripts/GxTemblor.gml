@@ -1,0 +1,1 @@
+var z; z=instance_create(0,0,(10)); z.sprite_index=(286); z.image_speed=0; z.visible=false; z.RESTA=0; z.image_alpha=1; z.GXFX=1; z.GXN=0; z.GXOX=0; z.GXOY=0; z.GXDUR=argument0; z.GXAMP=argument1; 

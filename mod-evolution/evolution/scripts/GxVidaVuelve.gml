@@ -1,0 +1,1 @@
+var p, r; p=GX_POS; if(p<0 || TEAM!=1)exit; if(GX_MAXOLD<=0)exit; ex(7519); if(global.MAX_PS_1[p]>0)r=global.PS_1[p]/global.MAX_PS_1[p]; else r=0; global.MAX_PS_1[p]=GX_MAXOLD; if(global.PS_1[p]>0)global.PS_1[p]=max(1,round(r*GX_MAXOLD)); ex(7518); GX_MAXOLD=0; 

@@ -1,0 +1,22 @@
+Reloaded Evolution sobre Pokémon Reloaded 1.9.3 (parte 1: Dinamax y Gigamax, sin historia)
+
+Instalar: en la app, Ajustes > Mods > Importar, y elegir evolution.zip.
+Si tienes el mod antiguo (carpeta "dinamax", el que usaba exe=), bórralo o apágalo.
+
+Qué trae:
+- José en Pueblo Alba te da la Maximuñequera (solo si llevas algún Pokémon).
+- Carlos, en su casa de Pueblo Valde, te da Maxisopas (aparece cuando ya tienes la Maximuñequera).
+- El Árbitro en Pueblo Alba cambia las reglas (una mecánica por combate o una de cada).
+- Dinamax y Gigamax en combate, Movimientos Max y G-Max (Gigallamarada, Gigacarga, ...).
+- Gigamax fuera de combate.
+- Iconos pequeños de las formas Gigamax (normal y shiny) en los menús.
+- Grito de Charizard Gigamax.
+
+No trae todavía: la historia de Isla Cénit, las animaciones nuevas de Golpe Roca,
+Colmillo Ígneo y Carga Dragón, el salto de la intro, los sprites nuevos de Mark,
+ni quitar la calavera al debilitarse.
+
+Cómo funciona: scripts/*.gml cambia los scripts del juego con el mismo nombre y añade
+los que no existen (los Gx*). Los scripts nuevos se llaman por su nombre, así que no
+dependen de los números de la versión. data/ se copia encima de la carpeta data del juego
+mientras el mod está encendido.

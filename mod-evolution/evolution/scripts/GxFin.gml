@@ -1,0 +1,1 @@
+if(GX_G<=0)exit; if(instance_exists(OWNER)){ if(OWNER.pkmn=GX_G){ OWNER.pkmn=GX_PREV; OWNER.sprites=false; } } if(GX_IDX!=(-1) && GX_POS>=0){ if(global.indexpkmn[GX_POS]=GX_G)global.indexpkmn[GX_POS]=GX_IDX; } global.GX_REV=(-1); GX_G=0; 

@@ -1,0 +1,1 @@
+var p, G; if(!instance_exists((55)))return false; p=(55).pos; if(p<0 || p>5)return false; if(!ex(6710,658))return false; if(ex(6711,global.objpoke1[p]))return false; if(!ex(GxTieneSopa,p))return false; G=ex(GxForma,global.pkmn1[p]); if(G<=0)return false; if(!file_exists(working_directory+"\data\pkmnbattle\P"+string(G)+"_2.gmspr"))return false; return G; 

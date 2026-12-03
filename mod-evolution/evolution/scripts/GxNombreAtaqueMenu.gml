@@ -1,0 +1,1 @@
+if(variable_local_exists("GXGM")){ if(GXGM && argument0>0){ if(GXMK>=1 && GXMK<=6)return global.GX_MN[GXMK]; } } return ex(6648,argument0); 

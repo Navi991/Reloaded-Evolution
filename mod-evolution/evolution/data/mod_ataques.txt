@@ -1,0 +1,11 @@
+# Reloaded Evolution - lista de movimientos del mod
+# Una linea por movimiento. Campos separados por |
+# numero|clase|nombre|tipo|potencia|ataque base|quien lo usa|descripcion
+# clase: MAX = Movimiento Max (Dinamax)   GMAX = Movimiento G-Max (Gigamax)
+# El numero (1 a 6) no se cambia. La descripcion debe ser corta (unas 80 letras) para que quepa en el recuadro.
+1|MAX|Maxignición|Fuego|120|195|Pokémon de tipo Fuego en Dinamax|Movimiento Max de Fuego. Una bola de llamas colosal que estalla al golpear.
+2|MAX|Maxichorro|Agua|120|196|Pokémon de tipo Agua en Dinamax|Movimiento Max de Agua. Un torrente gigante que revienta contra el rival.
+3|MAX|Maxiflora|Planta|120|172|Pokémon de tipo Planta en Dinamax|Movimiento Max de Planta. Una esfera de energía verde que enreda al rival.
+4|GMAX|Gigallamarada|Fuego|150|195|Charizard Gigamax|Movimiento G-Max de Charizard. Carga la llama y suelta un rayo de fuego.
+5|GMAX|Gigacañonazo|Agua|150|196|Blastoise Gigamax|Movimiento G-Max de Blastoise. Carga una bola de agua y suelta un torrente colosal.
+6|GMAX|Gigalianas|Planta|150|172|Venusaur Gigamax|Movimiento G-Max de Venusaur. Dos lianas gigantes que golpean unidas.

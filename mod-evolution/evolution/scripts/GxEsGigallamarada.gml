@@ -1,0 +1,1 @@
+if(!variable_local_exists("GXGL"))return false; return GXGL; 

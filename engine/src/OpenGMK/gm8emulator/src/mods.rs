@@ -303,7 +303,10 @@ fn try_prepare(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         if entry.content {
             if content_enabled && entry.enabled {
                 let backup = backup_root.join(&entry.id);
-                let installed = apply_overlay(&entry.path, root, &backup)?;
+                let installed = apply_overlay(&entry.path, root, &backup).unwrap_or_else(|err| {
+                    eprintln!("[mods] {} ({}): error copiando data/: {}", entry.name, entry.id, err);
+                    0
+                });
                 let scripts = load_scripts(&entry.path)?;
                 if !scripts.is_empty() {
                     let mut map = overrides().write().map_err(|_| "script lock poisoned")?;
@@ -915,6 +918,41 @@ fn parse_manifest(path: &Path, lang: Lang) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overlay_survives_broken_backup_and_restores() {
+        let dir = std::env::temp_dir().join(format!("nj-overlay-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        let m = dir.join("mod");
+        fs::create_dir_all(game.join("data/char_custom")).unwrap();
+        fs::create_dir_all(game.join("data/audio/grito")).unwrap();
+        fs::write(game.join("data/char_custom/spr_Mark.bmp"), b"orig").unwrap();
+        fs::write(game.join("data/audio/a.wav"), b"orig-a").unwrap();
+        fs::create_dir_all(m.join("data/char_custom")).unwrap();
+        fs::create_dir_all(m.join("data/audio/grito")).unwrap();
+        fs::write(m.join("data/char_custom/spr_Mark.bmp"), b"mod").unwrap();
+        fs::write(m.join("data/audio/a.wav"), b"mod-a").unwrap();
+        fs::write(m.join("data/audio/grito/new.wav"), b"new").unwrap();
+        fs::write(m.join("data/extra.txt"), b"x").unwrap();
+        let backup = dir.join(".backup/evolution");
+        // copia vieja rota: un archivo donde tiene que ir una carpeta
+        fs::create_dir_all(backup.join("data")).unwrap();
+        fs::write(backup.join("data/audio"), b"junk").unwrap();
+        for _ in 0..2 {
+            apply_overlay(&m, &game, &backup).unwrap();
+        }
+        assert_eq!(fs::read(game.join("data/char_custom/spr_Mark.bmp")).unwrap(), b"mod");
+        assert_eq!(fs::read(game.join("data/audio/grito/new.wav")).unwrap(), b"new");
+        restore_overlay(&game, &backup).unwrap();
+        assert_eq!(fs::read(game.join("data/char_custom/spr_Mark.bmp")).unwrap(), b"orig");
+        assert_eq!(fs::read(game.join("data/audio/a.wav")).unwrap(), b"orig-a");
+        assert!(!game.join("data/audio/grito/new.wav").exists());
+        assert!(!game.join("data/extra.txt").exists());
+        apply_overlay(&m, &game, &backup).unwrap();
+        assert_eq!(fs::read(game.join("data/audio/a.wav")).unwrap(), b"mod-a");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn settings_of(text: &str) -> CrtSettings {
@@ -1192,25 +1230,67 @@ fn apply_overlay(mod_dir: &Path, game_root: &Path, backup: &Path) -> Result<usiz
     if !src.is_dir() {
         return Ok(0);
     }
+    let added_list = backup.join("added.txt");
+    let mut added: Vec<String> = fs::read_to_string(&added_list).unwrap_or_default().lines().map(str::to_string).collect();
+    let before = added.len();
     let mut count = 0;
-    copy_tree(&src, &game_root.join("data"), &backup.join("data"), &mut count)?;
+    copy_tree(&src, &game_root.join("data"), &backup.join("data"), Path::new("data"), &mut added, &mut count)?;
+    if added.len() != before {
+        ensure_dir(backup)?;
+        fs::write(&added_list, added.join("\n"))?;
+    }
     Ok(count)
 }
 
-fn copy_tree(src: &Path, dst: &Path, backup: &Path, count: &mut usize) -> Result<(), Box<dyn std::error::Error>> {
-    fs::create_dir_all(dst)?;
+/// Crea la carpeta aunque en su camino haya un archivo con el mismo nombre (copias de seguridad
+/// viejas guardaban algún archivo donde tenía que ir una carpeta y daban «File exists»).
+fn ensure_dir(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut path = PathBuf::new();
+    for part in dir.components() {
+        path.push(part);
+        if path.exists() && !path.is_dir() {
+            fs::remove_file(&path)?;
+        }
+    }
+    fs::create_dir_all(dir)?;
+    Ok(())
+}
+
+/// Copia `src` sobre `dst`. Cada archivo del juego que se pisa se guarda una vez en `backup` con
+/// su mismo camino; los que el mod añade se apuntan en `added` para borrarlos al quitarlo.
+fn copy_tree(
+    src: &Path,
+    dst: &Path,
+    backup: &Path,
+    rel: &Path,
+    added: &mut Vec<String>,
+    count: &mut usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    ensure_dir(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let from = entry.path();
         let to = dst.join(entry.file_name());
+        let saved = backup.join(entry.file_name());
+        let rel = rel.join(entry.file_name());
         if from.is_dir() {
-            copy_tree(&from, &to, &backup.join(entry.file_name()), count)?;
+            copy_tree(&from, &to, &saved, &rel, added, count)?;
         } else if from.is_file() {
+            let key = rel.to_string_lossy().replace('\\', "/");
+            let ours = added.iter().any(|a| *a == key);
+            if to.is_dir() {
+                continue;
+            }
             if to.exists() {
-                fs::create_dir_all(backup.parent().unwrap_or(backup))?;
-                if !backup.exists() {
-                    fs::copy(&to, backup)?;
+                if !ours && !saved.is_file() {
+                    ensure_dir(backup)?;
+                    if saved.is_dir() {
+                        fs::remove_dir_all(&saved)?;
+                    }
+                    fs::copy(&to, &saved)?;
                 }
+            } else if !ours {
+                added.push(key);
             }
             fs::copy(&from, &to)?;
             *count += 1;
@@ -1220,6 +1300,13 @@ fn copy_tree(src: &Path, dst: &Path, backup: &Path, count: &mut usize) -> Result
 }
 
 fn restore_overlay(game_root: &Path, backup: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let added_list = backup.join("added.txt");
+    if let Ok(text) = fs::read_to_string(&added_list) {
+        for rel in text.lines().filter(|l| !l.is_empty() && !l.contains("..")) {
+            let _ = fs::remove_file(game_root.join(rel));
+        }
+        let _ = fs::remove_file(&added_list);
+    }
     let src = backup.join("data");
     if !src.is_dir() {
         return Ok(());
@@ -1235,7 +1322,10 @@ fn restore_tree(src: &Path, dst: &Path) -> Result<(), Box<dyn std::error::Error>
         let to = dst.join(entry.file_name());
         if from.is_dir() {
             restore_tree(&from, &to)?;
-        } else {
+        } else if !to.is_dir() {
+            if let Some(parent) = to.parent() {
+                ensure_dir(parent)?;
+            }
             fs::copy(&from, &to)?;
         }
     }

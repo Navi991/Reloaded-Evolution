@@ -198,6 +198,10 @@ pub struct Game {
     pub model_matrix_stack: Vec<[f32; 16]>,
     pub auto_draw: bool,
     pub mods_menu_open: bool,
+    /// El panel abierto es el de mods de contenido (botón «Mods»), no el de shaders.
+    pub mods_menu_content: bool,
+    /// Iconos de los botones Mods y Shaders del título, subidos la primera vez que se dibujan.
+    pub title_icons: Option<[Option<(crate::render::atlas::AtlasRef, i32, i32)>; 2]>,
     /// Página visible del menú de shaders (sale de más de siete a la vez).
     pub mods_menu_page: usize,
     /// Si ya se encendio la interfaz tactil del juego (1.9.3). Se hace una sola vez por sesion.
@@ -1576,6 +1580,8 @@ impl Game {
             model_matrix_stack: Vec::new(),
             auto_draw: true,
             mods_menu_open: false,
+            mods_menu_content: false,
+            title_icons: None,
             mods_menu_page: 0,
             game_touch_applied: false,
             mods_click_handled: false,
@@ -3314,6 +3320,13 @@ impl Game {
     }
 
     fn toggle_mod(&mut self, root: &std::path::Path, id: &str) {
+        if self.mods_menu_content {
+            let enabled = crate::mods::is_content_mod_enabled(root, id);
+            if crate::mods::set_content_mod_enabled(root, id, !enabled) {
+                eprintln!("[mods] {} alternado a {} (al volver a abrir el juego)", id, if enabled { "OFF" } else { "ON" });
+            }
+            return;
+        }
         let enabled = crate::mods::is_enabled(root, id);
         if crate::mods::set_enabled(root, id, !enabled) {
             eprintln!("[mods] {} alternado a {}", id, if enabled { "OFF" } else { "ON" });
@@ -3331,12 +3344,22 @@ impl Game {
     }
 
     fn mods_available(&self) -> bool {
+        self.shaders_available() || self.content_mods_available()
+    }
+
+    pub(crate) fn shaders_available(&self) -> bool {
         self.game_root().join("mods/active.flag").is_file()
     }
 
-    /// Los shaders del menú: el id y el texto de cada fila, tal como los dejó `mods/menu.txt`.
+    pub(crate) fn content_mods_available(&self) -> bool {
+        self.game_root().join("mods/content-active.flag").is_file()
+    }
+
+    /// Las filas del panel abierto: el id y el texto de cada una, tal como los dejó
+    /// `mods/menu.txt` (shaders) o `mods/content-menu.txt` (mods).
     fn mods_menu_entries(&self) -> Vec<(String, String)> {
-        std::fs::read_to_string(self.game_root().join("mods/menu.txt"))
+        let file = if self.mods_menu_content { "mods/content-menu.txt" } else { "mods/menu.txt" };
+        std::fs::read_to_string(self.game_root().join(file))
             .unwrap_or_default()
             .lines()
             .filter_map(|line| line.split_once('\t'))
@@ -3351,7 +3374,8 @@ impl Game {
     /// los botones. Se calcula con el alto del panel para que ninguna fila pise el pie.
     fn mods_per_page(&self) -> usize {
         let (_, y1, _, y2) = self.mods_menu_panel();
-        (((y2 - y1) - 64) / Self::MODS_ROW_HEIGHT).clamp(3, 10) as usize
+        let footer = if self.mods_menu_content { 80 } else { 64 };
+        (((y2 - y1) - footer) / Self::MODS_ROW_HEIGHT).clamp(3, 10) as usize
     }
 
     /// Un texto del menú en los bytes que espera la fuente del juego. Sus textos son ANSI
@@ -3376,9 +3400,23 @@ impl Game {
         (x2 - 48, y2 - 28, x2 - 8, y2 - 10)
     }
 
+    /// Tamaño de los botones cuadrados del título.
+    const TITLE_BUTTON: i32 = 26;
+
+    /// Botón «Shaders»: el cuadrado de la esquina superior derecha.
     fn mods_button_rect(&self) -> (i32, i32, i32, i32) {
         let w = self.unscaled_width as i32;
-        (w - 64, 8, w - 8, 28)
+        (w - 8 - Self::TITLE_BUTTON, 8, w - 8, 8 + Self::TITLE_BUTTON)
+    }
+
+    /// Botón «Mods»: a la izquierda del de shaders, o en su sitio si no hay shaders.
+    fn content_button_rect(&self) -> (i32, i32, i32, i32) {
+        let (x1, y1, x2, y2) = self.mods_button_rect();
+        if !self.shaders_available() {
+            return (x1, y1, x2, y2);
+        }
+        let step = Self::TITLE_BUTTON + 6;
+        (x1 - step, y1, x2 - step, y2)
     }
 
     fn mods_menu_panel(&self) -> (i32, i32, i32, i32) {
@@ -3441,8 +3479,14 @@ impl Game {
             }
             self.mods_click_handled = true;
             let (x, y) = (self.input.mouse_x(), self.input.mouse_y());
-            let (x1, y1, x2, y2) = self.mods_button_rect();
-            if x >= x1 && x <= x2 && y >= y1 && y <= y2 {
+            let inside = |(x1, y1, x2, y2): (i32, i32, i32, i32)| x >= x1 && x <= x2 && y >= y1 && y <= y2;
+            if self.shaders_available() && inside(self.mods_button_rect()) {
+                self.mods_menu_content = false;
+                self.mods_menu_page = 0;
+                self.mods_menu_open = true;
+            } else if self.content_mods_available() && inside(self.content_button_rect()) {
+                self.mods_menu_content = true;
+                self.mods_menu_page = 0;
                 self.mods_menu_open = true;
             }
             return;

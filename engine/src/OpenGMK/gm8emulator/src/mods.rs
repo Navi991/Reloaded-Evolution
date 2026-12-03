@@ -337,6 +337,7 @@ fn try_prepare(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     // El menú del juego existe mientras los shaders estén activados en el launcher y haya alguno
     // instalado, aunque todos estén apagados: si no, al apagar el último ya no habría forma de
     // volver a encender uno desde el propio juego.
+    write_content_menu(root, &mods.iter().filter(|m| m.content).map(|m| (m.id.clone(), m.name.clone(), m.enabled)).collect::<Vec<_>>());
     let menu = mods_dir.join("menu.txt");
     let marker = mods_dir.join("active.flag");
     mods.retain(|entry| !entry.content);
@@ -688,6 +689,7 @@ pub fn refresh_menu(root: &Path) {
     let lang = game_language(root);
     let Ok(entries) = fs::read_dir(&mods_dir) else { return };
     let mut mods = Vec::new();
+    let mut content = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -698,8 +700,14 @@ pub fn refresh_menu(root: &Path) {
             continue;
         }
         let (name, enabled) = parse_manifest(&manifest, lang);
+        if is_content_mod(&path) {
+            content.push((entry.file_name().to_string_lossy().into_owned(), name, enabled));
+            continue;
+        }
         mods.push((entry.file_name().to_string_lossy().into_owned(), name, enabled));
     }
+    content.sort();
+    write_content_menu(root, &content);
     mods.sort();
     let text: String = mods.iter().map(|(id, name, enabled)| menu_line(id, name, *enabled)).collect();
     let _ = fs::write(mods_dir.join("menu.txt"), text);
@@ -710,6 +718,39 @@ pub fn refresh_menu(root: &Path) {
     } else {
         let _ = fs::write(marker, b"1");
     }
+}
+
+/// Lista de mods de contenido para el botón «Mods» del título (`mods/content-menu.txt`). El botón
+/// sale mientras el interruptor de mods del launcher esté encendido y haya alguno instalado.
+fn write_content_menu(root: &Path, content: &[(String, String, bool)]) {
+    let mods_dir = root.join("mods");
+    let menu = mods_dir.join("content-menu.txt");
+    let marker = mods_dir.join("content-active.flag");
+    if content_enabled(root) && !content.is_empty() {
+        let text: String = content.iter().map(|(id, name, enabled)| menu_line(id, name, *enabled)).collect();
+        let _ = fs::write(menu, text);
+        let _ = fs::write(marker, b"1");
+    } else {
+        let _ = fs::remove_file(menu);
+        let _ = fs::remove_file(marker);
+    }
+}
+
+/// Enciende o apaga un mod de contenido desde el título. No cuenta para el límite de shaders, y
+/// como sus scripts se compilan al abrir el juego, el cambio se nota al volver a abrirlo.
+pub fn set_content_mod_enabled(root: &Path, id: &str, enabled: bool) -> bool {
+    let manifest = root.join("mods").join(id).join("mod.ini");
+    let Ok(text) = fs::read_to_string(&manifest) else { return false };
+    if fs::write(&manifest, set_manifest_key(&text, "enabled", if enabled { "1" } else { "0" })).is_err() {
+        return false;
+    }
+    refresh_menu(root);
+    true
+}
+
+/// Si un mod de contenido está encendido en su `mod.ini`.
+pub fn is_content_mod_enabled(root: &Path, id: &str) -> bool {
+    parse_manifest(&root.join("mods").join(id).join("mod.ini"), Lang::Es).1
 }
 
 /// Same as [`crt_settings`], but for a mod whose manifest says `effect=gb`.

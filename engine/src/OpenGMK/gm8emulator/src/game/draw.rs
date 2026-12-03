@@ -553,8 +553,37 @@ impl Game {
         self.draw_interaction_panel("Mundo LAN", body, &labels, Some(selected), 2);
     }
 
+    /// Sube los iconos de los botones del título. Primero mira `mods/ui/<nombre>.png` en la carpeta
+    /// del juego, para poder cambiarlos sin otra APK, y si no usa los que trae el motor.
+    fn title_icon(&mut self, index: usize) -> Option<(crate::render::atlas::AtlasRef, i32, i32)> {
+        if self.title_icons.is_none() {
+            let root = self.game_root();
+            let mut icons = [None, None];
+            let builtin: [(&str, &[u8]); 2] = [
+                ("mods", include_bytes!("../../../../shaders/ui/mods.png")),
+                ("shaders", include_bytes!("../../../../shaders/ui/shaders.png")),
+            ];
+            for (slot, (name, bytes)) in builtin.iter().enumerate() {
+                let custom = std::fs::read(root.join("mods/ui").join(format!("{name}.png"))).ok();
+                let image = custom
+                    .and_then(|data| image::load_from_memory(&data).ok())
+                    .or_else(|| image::load_from_memory(bytes).ok())
+                    .map(|image| image.to_rgba8());
+                if let Some(image) = image {
+                    let (width, height) = (image.width() as i32, image.height() as i32);
+                    icons[slot] = self
+                        .renderer
+                        .upload_sprite(image.into_raw().into_boxed_slice(), width, height, 0, 0)
+                        .ok()
+                        .map(|texture| (texture, width, height));
+                }
+            }
+            self.title_icons = Some(icons);
+        }
+        self.title_icons.as_ref().and_then(|icons| icons[index])
+    }
+
     fn draw_mods_button(&mut self) {
-        let (x1, y1, x2, y2) = self.mods_button_rect();
         let old_font = self.draw_font_id;
         let old_colour = self.draw_colour;
         let old_alpha = self.draw_alpha;
@@ -567,7 +596,7 @@ impl Game {
         let old_blend_mode = self.renderer.get_blend_mode();
         self.draw_font_id = if self.assets.fonts.get_asset(0).is_some() { 0 } else { -1 };
         self.draw_halign = Halign::Middle;
-        self.draw_valign = Valign::Top;
+        self.draw_valign = Valign::Middle;
         self.draw_alpha = Real::from(1.0);
         self.renderer.set_draw_offset(0.0, 0.0);
         self.renderer.set_depth(-32000.0);
@@ -575,21 +604,38 @@ impl Game {
         self.renderer.set_write_depth(false);
         self.renderer.set_alpha_blending(true);
         self.renderer.set_blend_mode(BlendType::SrcAlpha, BlendType::InvSrcAlpha);
-        self.renderer.draw_roundrect(x1 as f64, y1 as f64, x2 as f64, y2 as f64, 0, 0, 0.65, false);
-        self.renderer.draw_roundrect(x1 as f64, y1 as f64, x2 as f64, y2 as f64, 0xffffff, 0xffffff, 0.5, true);
-        self.draw_colour = Colour::new(1.0, 1.0, 1.0);
-        self.draw_string(
-            Real::from(f64::from(x1 + x2) * 0.5),
-            Real::from(f64::from(y1) + 4.0),
-            gml::String::from("Shaders"),
-            None,
-            None,
-            Real::from(1.0),
-            Real::from(1.0),
-            Real::from(0.0),
-            None,
-            Real::from(1.0),
-        );
+        let mut buttons = Vec::new();
+        if self.content_mods_available() {
+            buttons.push((0usize, self.content_button_rect(), "M"));
+        }
+        if self.shaders_available() {
+            buttons.push((1usize, self.mods_button_rect(), "S"));
+        }
+        for (icon, (x1, y1, x2, y2), letter) in buttons {
+            self.renderer.draw_roundrect(x1 as f64, y1 as f64, x2 as f64, y2 as f64, 0, 0, 0.65, false);
+            self.renderer.draw_roundrect(x1 as f64, y1 as f64, x2 as f64, y2 as f64, 0xffffff, 0xffffff, 0.5, true);
+            let inner = f64::from(x2 - x1 - 6);
+            if let Some((texture, w, h)) = self.title_icon(icon) {
+                let scale = inner / f64::from(w.max(h).max(1));
+                let x = f64::from(x1 + x2) * 0.5 - f64::from(w) * scale * 0.5;
+                let y = f64::from(y1 + y2) * 0.5 - f64::from(h) * scale * 0.5;
+                self.renderer.draw_sprite(texture, x, y, scale, scale, 0.0, 0xffffff, 1.0);
+            } else {
+                self.draw_colour = Colour::new(1.0, 1.0, 1.0);
+                self.draw_string(
+                    Real::from(f64::from(x1 + x2) * 0.5),
+                    Real::from(f64::from(y1 + y2) * 0.5),
+                    gml::String::from(letter),
+                    None,
+                    None,
+                    Real::from(1.0),
+                    Real::from(1.0),
+                    Real::from(0.0),
+                    None,
+                    Real::from(1.0),
+                );
+            }
+        }
         self.renderer.set_depth(old_depth);
         self.renderer.set_depth_test(old_depth_test);
         self.renderer.set_write_depth(old_write_depth);
@@ -638,7 +684,7 @@ impl Game {
         self.draw_string(
             Real::from(center),
             Real::from(f64::from(y1) + 5.0),
-            gml::String::from("Shaders"),
+            gml::String::from(if self.mods_menu_content { "Mods" } else { "Shaders" }),
             None,
             None,
             Real::from(1.0),
@@ -690,7 +736,11 @@ impl Game {
             self.draw_string(
                 Real::from(center),
                 Real::from(f64::from(y1) + 40.0),
-                self.menu_text(self.mods_lang().pick("No hay shaders instalados", "No shaders installed", "Nenhum shader instalado")),
+                self.menu_text(if self.mods_menu_content {
+                    self.mods_lang().pick("No hay mods instalados", "No mods installed", "Nenhum mod instalado")
+                } else {
+                    self.mods_lang().pick("No hay shaders instalados", "No shaders installed", "Nenhum shader instalado")
+                }),
                 None,
                 None,
                 Real::from(1.0),
@@ -726,6 +776,25 @@ impl Game {
                 Real::from(center),
                 Real::from(f64::from(self.mods_menu_panel().3) - 48.0),
                 gml::String::from(format!("{}/{}", page + 1, pages).as_str()),
+                None,
+                None,
+                Real::from(1.0),
+                Real::from(1.0),
+                Real::from(0.0),
+                None,
+                Real::from(1.0),
+            );
+        }
+        if self.mods_menu_content {
+            self.draw_colour = Colour::new(1.0, 0.85, 0.4);
+            self.draw_string(
+                Real::from(center),
+                Real::from(f64::from(self.mods_menu_panel().3) - 64.0),
+                self.menu_text(self.mods_lang().pick(
+                    "Los cambios se aplican al volver a abrir el juego",
+                    "Changes apply the next time you open the game",
+                    "As mudancas valem ao abrir o jogo de novo",
+                )),
                 None,
                 None,
                 Real::from(1.0),

@@ -1121,19 +1121,29 @@ mod tests {
 fn load_scripts(mod_dir: &Path) -> Result<HashMap<String, Vec<u8>>, Box<dyn std::error::Error>> {
     let dir = mod_dir.join("scripts");
     let mut out = HashMap::new();
-    if !dir.is_dir() {
-        return Ok(out);
+    if dir.is_dir() {
+        collect_scripts(&dir, &mut out)?;
     }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
+    Ok(out)
+}
+
+/// Reads `scripts/` and any theme subfolders (e.g. `scripts/dinamax/`); the
+/// script name is the file name, the folder is only for organisation.
+fn collect_scripts(dir: &Path, out: &mut HashMap<String, Vec<u8>>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_scripts(&path, out)?;
+            continue;
+        }
         if path.extension().and_then(|x| x.to_str()) != Some("gml") {
             continue;
         }
         let Some(name) = path.file_stem().and_then(|x| x.to_str()) else { continue };
-        out.insert(name.to_string(), fs::read(path)?);
+        out.insert(name.to_string(), fs::read(&path)?);
     }
-    Ok(out)
+    Ok(())
 }
 
 fn apply_overlay(mod_dir: &Path, game_root: &Path, backup: &Path) -> Result<usize, Box<dyn std::error::Error>> {

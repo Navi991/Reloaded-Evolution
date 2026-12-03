@@ -72,13 +72,12 @@ data class TouchAppearance(
             // a la opción nueva para que quien ya lo tenía elegido no vuelva a los controles del
             // launcher al actualizar.
             val legacyGame = fields["style"] == "game"
+            // Evolution: por ahora solo se usan los controles de siempre (los de 1.9.2.2). Los
+            // oficiales del juego y el diseño Transparente quedan ocultos y forzados a lo clásico.
             return TouchAppearance(
-                controls = when {
-                    legacyGame -> TouchControls.OFFICIAL
-                    else -> TouchControls.entries.firstOrNull { it.id == fields["controls"] } ?: TouchControls.DEFAULT
-                },
-                design = TouchDesign.entries.firstOrNull { it.id == fields["design"] } ?: TouchDesign.CLASSIC,
-                style = TouchStyle.entries.firstOrNull { it.id == fields["style"] } ?: TouchStyle.ORIGINAL,
+                controls = TouchControls.DEFAULT,
+                design = TouchDesign.CLASSIC,
+                style = if (legacyGame) TouchStyle.ORIGINAL else TouchStyle.entries.firstOrNull { it.id == fields["style"] } ?: TouchStyle.ORIGINAL,
                 colorHex = fields["tint"]?.takeIf { it.matches(Regex("[a-fA-F0-9]{6}")) }?.uppercase() ?: "original",
                 animations = fields["animations"] != "0",
                 haptics = fields["haptics"] != "0",

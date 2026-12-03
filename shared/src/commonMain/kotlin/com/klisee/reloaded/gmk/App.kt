@@ -1488,7 +1488,7 @@ private fun OnboardingPreferences(
             style = MaterialTheme.typography.bodyMedium,
             color = scheme.onSurface,
         )
-        ControlsChoiceCards(selected = controls, onSelect = onControls, design = design, onDesign = onDesign)
+        // Evolution: sin elección de controles oficiales/Transparente por ahora.
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = scheme.surfaceContainerLow,
@@ -4371,22 +4371,7 @@ private fun TouchScreen(
             modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            if (!desktop) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    t.controlsGroup,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-                ControlsChoiceCards(
-                    selected = appearance.controls,
-                    onSelect = { chosen -> saveAppearance(appearance.copy(controls = chosen)) },
-                    design = appearance.design,
-                    onDesign = { chosen -> saveAppearance(appearance.copy(design = chosen)) },
-                    t = t,
-                )
-            }
+            // Evolution: se ocultan los controles oficiales y el diseño Transparente de 1.9.3.
 
             // Cruceta o joystick solo tiene sentido con los controles del launcher: los oficiales
             // los dibuja el juego y su forma no se puede cambiar desde aquí.

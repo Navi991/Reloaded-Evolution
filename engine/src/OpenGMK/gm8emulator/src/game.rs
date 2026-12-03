@@ -198,6 +198,10 @@ pub struct Game {
     pub model_matrix_stack: Vec<[f32; 16]>,
     pub auto_draw: bool,
     pub mods_menu_open: bool,
+    /// Página visible del menú de shaders (sale de más de siete a la vez).
+    pub mods_menu_page: usize,
+    /// Si ya se encendio la interfaz tactil del juego (1.9.3). Se hace una sola vez por sesion.
+    pub game_touch_applied: bool,
     pub mods_click_handled: bool,
     pub gb_filter_active: bool,
     pub online_menu_open: bool,
@@ -1565,6 +1569,8 @@ impl Game {
             model_matrix_stack: Vec::new(),
             auto_draw: true,
             mods_menu_open: false,
+            mods_menu_page: 0,
+            game_touch_applied: false,
             mods_click_handled: false,
             gb_filter_active: false,
             online_menu_open: false,
@@ -1741,6 +1747,10 @@ impl Game {
         game.globals.fields.clear();
         game.globals.vars.clear();
         game.globalvars.clear();
+
+        // Servidor web local, si OPENGMK_WEB está definido. Arranca aquí y no en `main` para que
+        // el juego ya esté inicializado cuando llegue el primer frame.
+        crate::web::start();
 
         game.window.set_visible(true);
         #[cfg(not(target_os = "android"))]
@@ -1919,6 +1929,11 @@ impl Game {
     }
 
     pub fn load_room(&mut self, room_id: i32) -> Result<(), Box<dyn std::error::Error>> {
+        if room_id == f3r::room::TITLE {
+            crate::game_ready::intro_shown();
+        } else if room_id == f3r::room::BOOT {
+            crate::game_ready::title_shown();
+        }
         let (room, room_state, is_stored) = if let Some(room) = self.assets.rooms.get_asset(room_id) {
             if let Some(p) = self.stored_rooms.iter().position(|x| x.id == room_id) {
                 (room.clone(), self.stored_rooms.remove(p), true)
@@ -2828,6 +2843,25 @@ impl Game {
             }
         }
 
+        // La interfaz tactil del juego (1.9.3) se re aplica en cada frame de juego: el script
+        // DefineVariables del juego pone global.touch_control = false al arrancar y pisaria un
+        // valor escrito una sola vez. Son cuatro variables, el coste es despreciable, y asi el
+        // valor se recupera aunque el juego lo reinicie en cualquier momento.
+        if self.play_type == PlayType::Normal
+            && !matches!(self.room.id, f3r::room::BOOT | f3r::room::LOADER | f3r::room::SELECT)
+        {
+            let options = crate::game_touch::options();
+            crate::game_touch::set_active(options.enabled);
+            crate::game_touch::apply(self, options);
+            if !self.game_touch_applied {
+                self.game_touch_applied = true;
+                eprintln!(
+                    "[touch] interfaz tactil del juego activada (control={} raton={} alfa={})",
+                    options.enabled, options.show_mouse, options.alpha
+                );
+            }
+        }
+
         let mods_was_open = self.mods_menu_open;
         self.mods_menu_input();
         if mods_was_open || self.mods_menu_open {
@@ -3284,16 +3318,55 @@ impl Game {
         PathBuf::from(self.decode_str(self.program_directory.as_ref()).into_owned())
     }
 
+    /// El menú de shaders habla el mismo idioma que el juego.
+    pub(crate) fn mods_lang(&self) -> crate::mods::Lang {
+        crate::mods::game_language(&self.game_root())
+    }
+
     fn mods_available(&self) -> bool {
         self.game_root().join("mods/active.flag").is_file()
     }
 
-    fn mods_menu_lines(&self) -> Vec<String> {
+    /// Los shaders del menú: el id y el texto de cada fila, tal como los dejó `mods/menu.txt`.
+    fn mods_menu_entries(&self) -> Vec<(String, String)> {
         std::fs::read_to_string(self.game_root().join("mods/menu.txt"))
             .unwrap_or_default()
             .lines()
-            .map(str::to_string)
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(id, text)| (id.to_string(), text.to_string()))
             .collect()
+    }
+
+    /// Alto de cada fila del menú de shaders.
+    const MODS_ROW_HEIGHT: i32 = 14;
+
+    /// Filas por página: las que caben entre el título y el pie, que lleva el indicador de página y
+    /// los botones. Se calcula con el alto del panel para que ninguna fila pise el pie.
+    fn mods_per_page(&self) -> usize {
+        let (_, y1, _, y2) = self.mods_menu_panel();
+        (((y2 - y1) - 64) / Self::MODS_ROW_HEIGHT).clamp(3, 10) as usize
+    }
+
+    /// Un texto del menú en los bytes que espera la fuente del juego. Sus textos son ANSI
+    /// (Windows-1252) también en las versiones 8.1, donde el resto del motor trabaja en UTF-8: sin
+    /// esto «Sépia» sale como «SÃ©pia» y «Ensueño» como «EnsueÃ±o».
+    pub(crate) fn menu_text(&self, text: &str) -> gml::String {
+        let (bytes, _, _) = encoding_rs::WINDOWS_1252.encode(text);
+        gml::String::from(bytes.as_ref())
+    }
+
+    fn mods_menu_page_count(&self) -> usize {
+        self.mods_menu_entries().len().div_ceil(self.mods_per_page()).max(1)
+    }
+
+    fn mods_menu_prev_rect(&self) -> (i32, i32, i32, i32) {
+        let (x1, _, _, y2) = self.mods_menu_panel();
+        (x1 + 8, y2 - 28, x1 + 48, y2 - 10)
+    }
+
+    fn mods_menu_next_rect(&self) -> (i32, i32, i32, i32) {
+        let (_, _, x2, y2) = self.mods_menu_panel();
+        (x2 - 48, y2 - 28, x2 - 8, y2 - 10)
     }
 
     fn mods_button_rect(&self) -> (i32, i32, i32, i32) {
@@ -3309,7 +3382,8 @@ impl Game {
 
     fn mods_menu_row(&self, index: usize) -> (i32, i32, i32, i32) {
         let (x1, y1, x2, y2) = self.mods_menu_panel();
-        let row_h = ((y2 - y1 - 58) / 7).clamp(12, 18);
+        let _ = y2;
+        let row_h = Self::MODS_ROW_HEIGHT;
         let top = y1 + 30 + index as i32 * row_h;
         (x1 + 8, top, x2 - 8, top + row_h)
     }
@@ -3376,21 +3450,27 @@ impl Game {
         self.mods_click_handled = true;
         let (x, y) = (self.input.mouse_x(), self.input.mouse_y());
         let root = self.game_root();
-        let lines = self.mods_menu_lines();
-        for (index, line) in lines.iter().take(7).enumerate() {
+        let entries = self.mods_menu_entries();
+        let pages = self.mods_menu_page_count();
+        self.mods_menu_page = self.mods_menu_page.min(pages - 1);
+        let per_page = self.mods_per_page();
+        let first = self.mods_menu_page * per_page;
+        for (index, (id, _)) in entries.iter().skip(first).take(per_page).enumerate() {
             let (x1, y1, x2, y2) = self.mods_menu_row(index);
             if x >= x1 && x <= x2 && y >= y1 && y <= y2 {
-                let name = line.split("  [").next().unwrap_or("").trim().to_ascii_lowercase();
-                let id = if name == "crt" {
-                    Some("crt")
-                } else if name == "game boy" || name == "gb" {
-                    Some("gb")
-                } else {
-                    None
-                };
-                if let Some(id) = id {
-                    self.toggle_mod(&root, id);
-                }
+                self.toggle_mod(&root, id);
+                return;
+            }
+        }
+        if pages > 1 {
+            let (x1, y1, x2, y2) = self.mods_menu_prev_rect();
+            if x >= x1 && x <= x2 && y >= y1 && y <= y2 {
+                self.mods_menu_page = (self.mods_menu_page + pages - 1) % pages;
+                return;
+            }
+            let (x1, y1, x2, y2) = self.mods_menu_next_rect();
+            if x >= x1 && x <= x2 && y >= y1 && y <= y2 {
+                self.mods_menu_page = (self.mods_menu_page + 1) % pages;
                 return;
             }
         }
@@ -6770,6 +6850,18 @@ impl Game {
         #[cfg(target_os = "android")]
         self.represent_if_ime_moved();
         self.window.poll_events();
+        // Si el servidor web está activo, sus teclas entran como eventos de ventana: el juego las
+        // procesa igual que las del teclado real, sin ramas nuevas en el manejo de input.
+        if let Some(web) = crate::web::bridge() {
+            for key in web.take_keys() {
+                let event = if key.pressed {
+                    Event::KeyboardDown(input::vk2ramen(key.vk))
+                } else {
+                    Event::KeyboardUp(input::vk2ramen(key.vk))
+                };
+                self.window.push_events(std::iter::once(event));
+            }
+        }
         // Apply releases a previous poll deferred, then snapshot the held state so a press and
         // its release landing in the SAME poll still leaves the button "held" for this poll
         // (see `Input::defer_release`). Without this, quick clicks/taps are lost and the game's
@@ -7060,7 +7152,15 @@ impl Game {
                 // While Android has no surface (app in the background) do not accumulate wall time:
                 // otherwise the game would fast-forward to catch up when the window comes back.
                 #[cfg(target_os = "android")]
-                if !crate::render::opengl::egl::has_surface() {
+                let has_surface = if self.renderer.owns_surface() {
+                    // wgpu es dueño de su propia surface: no hay EGL, así que la ventana viva es
+                    // lo que indica si la app está en primer plano.
+                    !ramen::platform::android::live_native_window().is_null()
+                } else {
+                    crate::render::opengl::egl::has_surface()
+                };
+                #[cfg(target_os = "android")]
+                if !has_surface {
                     step_clock = now;
                     accumulator = Duration::ZERO;
                     std::thread::sleep(Duration::from_millis(16));

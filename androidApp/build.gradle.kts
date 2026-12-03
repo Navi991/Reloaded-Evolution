@@ -52,8 +52,8 @@ android {
         applicationId = "com.navi991.reloadednjlan"
         minSdk = 26
         targetSdk = 36
-        versionCode = 73045
-        versionName = "7.3.45"
+        versionCode = 110045
+        versionName = "7.4.0"
         ndk { abiFilters += buildAbis }
     }
 
@@ -66,6 +66,12 @@ android {
                 keyPassword = keystoreProperties.getProperty("keyPassword")
             }
         }
+    }
+
+    sourceSets {
+        // Los shaders incluidos viven en engine/shaders: el motor los embebe y el launcher los
+        // copia al juego desde ahí, así hay una sola copia de cada manifiesto.
+        getByName("main").assets.srcDir("../engine/shaders")
     }
 
     compileOptions {

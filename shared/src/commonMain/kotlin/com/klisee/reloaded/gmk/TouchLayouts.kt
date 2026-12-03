@@ -1,16 +1,19 @@
 package com.klisee.reloaded.gmk
 
 /** These profiles mirror touch_controls::current_context; the editor never selects the live mode. */
-enum class TouchProfile(val id: String, val title: String, val description: String) {
-    WORLD("world", "Exploración", "Controles para caminar por el mundo."),
-    BATTLE("battle", "Combate", "Perfil compartido por Pokémon salvajes y entrenadores."),
-    LAN("lan", "LAN/Online", "Combates LAN: atacar (Z X C V), SEL para cambiar, A objeto, M mecánica y Huir."),
-    DIALOG("dialog", "Diálogos", "Controles de los diálogos; por defecto, el botón para avanzar."),
-    CHARACTER("character", "Personaje", "Selección de personaje. Las flechas originales siguen al personaje; al editarlas, quedan en la posición elegida."),
-    CHOICE("choice", "Opciones", "Joystick y Z/X para responder las listas de opciones."),
-    SAFARI("safari", "Safari", "Controles de captura en la Zona Safari."),
-    MENU_NAV("menu_nav", "Navegación", "Mochila y listas: joystick, X, Z y gestos táctiles."),
-    MENU("menu", "Menús y caja", "Caja/PC: Z para el menú, X para salir, S para ver y O para soltar."),
+enum class TouchProfile(val id: String, private val titleOf: () -> String, private val descriptionOf: () -> String) {
+    WORLD("world", { tr("Exploración", "Exploration", "Exploração") }, { tr("Controles para caminar por el mundo.", "Controls for walking around the world.", "Controles para andar pelo mundo.") }),
+    BATTLE("battle", { tr("Combate", "Battle", "Batalha") }, { tr("Perfil compartido por Pokémon salvajes y entrenadores.", "Profile shared by wild Pokémon and trainers.", "Perfil compartilhado por Pokémon selvagens e treinadores.") }),
+    LAN("lan", { "LAN/Online" }, { tr("Combates LAN: atacar (Z X C V), SEL para cambiar, A objeto, M mecánica y Huir.", "LAN battles: attack (Z X C V), SEL to switch, A item, M mechanic and Run.", "Batalhas LAN: atacar (Z X C V), SEL para trocar, A item, M mecânica e Fugir.") }),
+    DIALOG("dialog", { tr("Diálogos", "Dialogs", "Diálogos") }, { tr("Controles de los diálogos; por defecto, el botón para avanzar.", "Dialog controls; by default, the advance button.", "Controles dos diálogos; por padrão, o botão para avançar.") }),
+    CHARACTER("character", { tr("Personaje", "Character", "Personagem") }, { tr("Selección de personaje. Las flechas originales siguen al personaje; al editarlas, quedan en la posición elegida.", "Character selection. The original arrows follow the character; when edited, they stay at the chosen position.", "Seleção de personagem. As setas originais seguem o personagem; ao editá-las, ficam na posição escolhida.") }),
+    CHOICE("choice", { tr("Opciones", "Options", "Opções") }, { tr("Joystick y Z/X para responder las listas de opciones.", "Joystick and Z/X to answer option lists.", "Joystick e Z/X para responder às listas de opções.") }),
+    SAFARI("safari", { "Safari" }, { tr("Controles de captura en la Zona Safari.", "Capture controls in the Safari Zone.", "Controles de captura na Zona Safari.") }),
+    MENU_NAV("menu_nav", { tr("Navegación", "Navigation", "Navegação") }, { tr("Mochila y listas: joystick, X, Z y gestos táctiles.", "Backpack and lists: joystick, X, Z and touch gestures.", "Mochila e listas: joystick, X, Z e gestos de toque.") }),
+    MENU("menu", { tr("Menús y caja", "Menus and box", "Menus e caixa") }, { tr("Caja/PC: Z para el menú, X para salir, S para ver y O para soltar.", "Box/PC: Z for the menu, X to exit, S to view and O to release.", "Caixa/PC: Z para o menu, X para sair, S para ver e O para soltar.") }),;
+
+    val title: String get() = titleOf()
+    val description: String get() = descriptionOf()
 }
 
 data class TouchControlSpec(
@@ -19,15 +22,15 @@ data class TouchControlSpec(
 ) {
     val title: String get() = when (id) {
         "joystick" -> "Joystick"
-        "pkmn" -> "SEL · equipo en Combate"
-        "sel_world" -> "SEL · movimientos en Exploración"
-        "dialogo" -> "Avanzar diálogo (OK)"
-        "shift" -> "Mayús (Shift)"
+        "pkmn" -> tr("SEL · equipo en Combate", "SEL · team in Battle", "SEL · equipe na Batalha")
+        "sel_world" -> tr("SEL · movimientos en Exploración", "SEL · moves in Exploration", "SEL · movimentos na Exploração")
+        "dialogo" -> tr("Avanzar diálogo (OK)", "Advance dialog (OK)", "Avançar diálogo (OK)")
+        "shift" -> tr("Mayús (Shift)", "Shift", "Shift")
         "alt" -> "Alt / AltGr"
         "ctrl" -> "Ctrl"
-        "f3" -> "F3 (trucos)"
-        "tab" -> "Tab (panel de depuración)"
-        "h" -> "H (hora)"
+        "f3" -> tr("F3 (trucos)", "F3 (cheats)", "F3 (truques)")
+        "tab" -> tr("Tab (panel de depuración)", "Tab (debug panel)", "Tab (painel de depuração)")
+        "h" -> tr("H (hora)", "H (time)", "H (hora)")
         "k" -> "K (mega)"
         else -> label
     }
@@ -53,8 +56,9 @@ object TouchLayouts {
         TouchControlSpec("o", "O", 0.372f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "o.png", aspect = 1.000000f),
         TouchControlSpec("m", "M", 0.444f, 0.145f, 0.022f, setOf(TouchProfile.LAN, TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "m.png", aspect = 1.000000f),
         TouchControlSpec("e", "E", 0.516f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "e.png", aspect = 1.000000f),
-        TouchControlSpec("chat", "Chat", 0.588f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "t.png", aspect = 1.000000f),
-        TouchControlSpec("g", "G", 0.804f, 0.055f, 0.020f, setOf(TouchProfile.WORLD), null, aspect = 1.000000f),
+        TouchControlSpec("t", "Chat", 0.588f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "t.png", aspect = 1.000000f),
+        // La G ya no está en pantalla por defecto: se puede añadir desde el editor.
+        TouchControlSpec("g", "G", 0.5f, 0.5f, 0.028f, emptySet(), null, aspect = 1.000000f),
         TouchControlSpec("l", "L", 0.660f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "l.png", aspect = 1.000000f),
         TouchControlSpec("p", "P", 0.732f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "p.png", aspect = 1.000000f),
         TouchControlSpec("z", "Z", 0.865f, 0.851f, 0.033f, setOf(TouchProfile.LAN, TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.CHOICE, TouchProfile.MENU_NAV), "z.png", aspect = 1.000000f),
@@ -106,6 +110,7 @@ object TouchLayouts {
         "world/o" to TouchPlacement(0.372f, 0.050f),
         "world/m" to TouchPlacement(0.444f, 0.050f),
         "world/e" to TouchPlacement(0.516f, 0.050f),
+        // La fila de arriba, en el orden de la versión de Android: PKM, O, M, E, chat, L y P.
         "world/t" to TouchPlacement(0.588f, 0.050f),
         "world/l" to TouchPlacement(0.660f, 0.050f),
         "world/p" to TouchPlacement(0.732f, 0.050f),
@@ -141,7 +146,8 @@ object TouchLayouts {
             val fields = line.trim().split(Regex("\\s+"))
             if (fields.size != 6) continue
             val profile = TouchProfile.entries.firstOrNull { it.id == fields[0] } ?: continue
-            val spec = controls.firstOrNull { it.id == fields[1] } ?: continue
+            // «chat» fue un nombre intermedio del botón T; lo guardado con él se sigue leyendo.
+            val spec = controls.firstOrNull { it.id == (if (fields[1] == "chat") "t" else fields[1]) } ?: continue
             if (profile == TouchProfile.MENU && TouchProfile.MENU !in spec.profiles && spec.profiles.isNotEmpty()) continue
             val x = fields[2].toFloatOrNull()?.takeIf { it.isFinite() } ?: continue
             val y = fields[3].toFloatOrNull()?.takeIf { it.isFinite() } ?: continue

@@ -1,14 +1,19 @@
 package com.klisee.reloaded.gmk
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 
 expect fun systemLanguage(): String
 
 /**
- * Textos de la interfaz del launcher. Los ajustes guardan `auto`, `es` o `en`;
+ * Textos de la interfaz del launcher. Los ajustes guardan `auto`, `es`, `en` o `pt`;
  * `auto` sigue el idioma del sistema.
  */
 data class LauncherStrings(
+    /** Código del idioma de estos textos: `es`, `en` o `pt`. */
+    val code: String,
     val welcomeTo: String,
     val brandTitle: String,
     val welcomeSubtitle: String,
@@ -26,6 +31,9 @@ data class LauncherStrings(
     val gameReady: String,
     val noGame: String,
     val importToContinue: String,
+    /** Aviso de qué zip hay que elegir, mostrado antes de abrir el selector. */
+    val importZipNote: String,
+    val importZipNoteTitle: String,
     val downloading: String,
     val importing: String,
     val download: String,
@@ -36,6 +44,50 @@ data class LauncherStrings(
     val keepScreenOn: String,
     val keepScreenOnSubtitle: String,
     val touchControlsNote: String,
+    val controlsReloadedTitle: String,
+    val controlsReloadedBody: String,
+    val controlsOfficialTitle: String,
+    val controlsOfficialBody: String,
+    // Pantalla de controles táctiles
+    val touchScreenTitle: String,
+    val controlsGroup: String,
+    val movementGroup: String,
+    val joystickTitle: String,
+    val joystickBody: String,
+    val dpadTitle: String,
+    val dpadBody: String,
+    val sizeGroup: String,
+    val opacityTitle: String,
+    val scaleTitle: String,
+    val editorsGroup: String,
+    val layoutEditorTitle: String,
+    val layoutEditorBody: String,
+    val spritePacksTitle: String,
+    val spritePacksBody: String,
+    val spriteColorsTitle: String,
+    val spriteColorsBody: String,
+    val launcherControlsNote: String,
+    val officialControlsNote: String,
+    // Shaders
+    val shadersTitle: String,
+    val shadersRowSubtitle: String,
+    val shadersGeneral: String,
+    val shadersEnableTitle: String,
+    val shadersEnabledBody: String,
+    val shadersDisabledBody: String,
+    val shadersInstalled: String,
+    val shadersNone: String,
+    val shadersBy: (String) -> String,
+    // Inicio: aviso de versión nueva y promoción de Reloaded Online
+    val updateBannerTitle: String,
+    val updateBannerBody: String,
+    val updateBannerAction: String,
+    val importAndUpdate: String,
+    val importShort: String,
+    val onlinePromoTag: String,
+    val onlinePromoTitle: String,
+    val onlinePromoBody: String,
+    val onlinePromoAction: String,
     val changeLater: String,
     val startPlaying: String,
     val installToContinue: String,
@@ -48,10 +100,13 @@ data class LauncherStrings(
     val languageSpanishSubtitle: String,
     val languageEnglish: String,
     val languageEnglishSubtitle: String,
+    val languagePortuguese: String,
+    val languagePortugueseSubtitle: String,
     val close: String,
 )
 
 private val Spanish = LauncherStrings(
+    code = "es",
     welcomeTo = "BIENVENIDO A",
     brandTitle = "RELOADED EVOLUTION",
     welcomeSubtitle = "Cliente fan de Pokémon Reloaded, con LAN y combates entre amigos. Por Navilan.",
@@ -69,6 +124,8 @@ private val Spanish = LauncherStrings(
     gameReady = "Juego listo",
     noGame = "Sin juego instalado",
     importToContinue = "Importa el zip para continuar",
+    importZipNoteTitle = "Qué zip elegir",
+    importZipNote = "Elige el zip de Pokémon Reloaded tal como se descarga, o la carpeta donde ya lo tengas descomprimido (el que trae el .exe y la carpeta data). Tiene que ser el zip de PC: el paquete «Data» de Android no incluye el juego, así que no sirve aquí.",
     downloading = "Importando…",
     importing = "Importando…",
     download = "Descargar",
@@ -78,8 +135,49 @@ private val Spanish = LauncherStrings(
     howToPlay = "Cómo quieres jugar",
     keepScreenOn = "Mantener la pantalla encendida",
     keepScreenOnSubtitle = "Evita que el móvil se bloquee durante una batalla larga",
-    touchControlsNote = "Los controles táctiles aparecen solos: joystick y botones durante el juego, y ninguno en los menús.",
-    changeLater = "Puedes cambiar todo esto cuando quieras desde Ajustes.",
+    touchControlsNote = "Elige cómo quieres controlar el juego con la pantalla táctil.",
+    controlsReloadedTitle = "Controles de Reloaded OpenGMK",
+    controlsReloadedBody = "Joystick, botones Z X C V y atajos arriba. Los de siempre, a los que mucha gente ya está acostumbrada.",
+    controlsOfficialTitle = "Controles oficiales",
+    controlsOfficialBody = "Los de la versión oficial de Android: botones a los lados y joystick. Como los creadores del juego quieren que juegues.",
+    touchScreenTitle = "Controles táctiles",
+    controlsGroup = "Controles",
+    movementGroup = "Movimiento",
+    joystickTitle = "Joystick",
+    joystickBody = "Palanca analógica: mueve en cualquier dirección",
+    dpadTitle = "Cruceta",
+    dpadBody = "Cruceta de cuatro direcciones, con vibración al marcar",
+    sizeGroup = "Transparencia y tamaño",
+    opacityTitle = "Opacidad de los botones",
+    scaleTitle = "Tamaño de los botones",
+    editorsGroup = "Editores",
+    layoutEditorTitle = "Posiciones y tamaño",
+    layoutEditorBody = "Arrastra y redimensiona por perfil (Exploración, Combate...)",
+    spritePacksTitle = "Sprites y paquetes",
+    spritePacksBody = "Cambia la imagen de un botón o importa un pack",
+    spriteColorsTitle = "Sprites y colores",
+    spriteColorsBody = "Cambia la imagen de un botón, el color o la vibración",
+    launcherControlsNote = "Los controles los dibuja el launcher. Los cambios se aplican al volver a entrar al juego.",
+    officialControlsNote = "Los controles los dibuja el propio juego. El launcher no pinta ninguno, así que la personalización no se aplica.",
+    shadersTitle = "Shaders",
+    shadersRowSubtitle = "Activa o desactiva los shaders instalados",
+    shadersGeneral = "General",
+    shadersEnableTitle = "Activar shaders",
+    shadersEnabledBody = "Los shaders se cargan al iniciar el juego",
+    shadersDisabledBody = "El juego arranca sin shaders",
+    shadersInstalled = "Instalados",
+    shadersNone = "No hay shaders instalados.",
+    shadersBy = { author -> "De $author." },
+    updateBannerTitle = "Nueva versión ${GameVersions.CURRENT} disponible",
+    updateBannerBody = "Presiona Descargar e instálala ahora mismo. Descarga la versión de Windows.",
+    updateBannerAction = "Descargar",
+    importAndUpdate = "Importar y Actualizar",
+    importShort = "Importar",
+    onlinePromoTag = "ZIBELAN",
+    onlinePromoTitle = "Reloaded Online",
+    onlinePromoBody = "Reloaded OpenGMK no incluye online. Si quieres online cooperativo, descarga y usa la versión de Zibelan.",
+    onlinePromoAction = "Ir a Reloaded Online",
+    changeLater = "Puedes cambiarlo cuando quieras en Ajustes → Controles táctiles.",
     startPlaying = "Empezar a jugar",
     installToContinue = "Instala el juego para poder continuar.",
     allReady = "Todo listo. ¡Disfruta de Pokémon Reloaded!",
@@ -91,10 +189,13 @@ private val Spanish = LauncherStrings(
     languageSpanishSubtitle = "Interfaz y texto del juego en español",
     languageEnglish = "English",
     languageEnglishSubtitle = "Interface and game text in English",
+    languagePortuguese = "Português",
+    languagePortugueseSubtitle = "Interface e texto do jogo em português",
     close = "Cerrar",
 )
 
 private val English = LauncherStrings(
+    code = "en",
     welcomeTo = "WELCOME TO",
     brandTitle = "RELOADED EVOLUTION",
     welcomeSubtitle = "Fan client for Pokémon Reloaded, with LAN and battles between friends. By Navilan.",
@@ -112,6 +213,8 @@ private val English = LauncherStrings(
     gameReady = "Game ready",
     noGame = "No game installed",
     importToContinue = "Import the zip to continue",
+    importZipNoteTitle = "Which zip to pick",
+    importZipNote = "Pick the Pokémon Reloaded zip as you downloaded it, or the folder where you already extracted it (the one with the .exe and the data folder). It must be the PC zip: the Android «Data» package does not include the game, so it will not work here.",
     downloading = "Importing…",
     importing = "Importing…",
     download = "Download",
@@ -121,8 +224,49 @@ private val English = LauncherStrings(
     howToPlay = "How do you want to play",
     keepScreenOn = "Keep the screen on",
     keepScreenOnSubtitle = "Stops your phone from locking during a long battle",
-    touchControlsNote = "Touch controls appear on their own: joystick and buttons while playing, none in menus.",
-    changeLater = "You can change all of this later in Settings.",
+    touchControlsNote = "Choose how you want to control the game on the touchscreen.",
+    controlsReloadedTitle = "Reloaded OpenGMK controls",
+    controlsReloadedBody = "Joystick, Z X C V buttons and shortcuts on top. The classic layout many players already know.",
+    controlsOfficialTitle = "Official controls",
+    controlsOfficialBody = "The official Android version's layout: side buttons and a joystick. The way the game's creators want you to play.",
+    touchScreenTitle = "Touch controls",
+    controlsGroup = "Controls",
+    movementGroup = "Movement",
+    joystickTitle = "Joystick",
+    joystickBody = "Analog stick: move in any direction",
+    dpadTitle = "D-pad",
+    dpadBody = "Four-direction D-pad with haptic feedback",
+    sizeGroup = "Opacity and size",
+    opacityTitle = "Button opacity",
+    scaleTitle = "Button size",
+    editorsGroup = "Editors",
+    layoutEditorTitle = "Position and size",
+    layoutEditorBody = "Drag and resize per profile (Exploration, Battle…)",
+    spritePacksTitle = "Sprites and packs",
+    spritePacksBody = "Change a button's image or import a pack",
+    spriteColorsTitle = "Sprites and colours",
+    spriteColorsBody = "Change a button's image, its colour or its vibration",
+    launcherControlsNote = "The launcher draws the controls. Changes apply the next time you enter the game.",
+    officialControlsNote = "The game itself draws the controls. The launcher draws none, so customisation does not apply.",
+    shadersTitle = "Shaders",
+    shadersRowSubtitle = "Turn the installed shaders on or off",
+    shadersGeneral = "General",
+    shadersEnableTitle = "Enable shaders",
+    shadersEnabledBody = "Shaders load when the game starts",
+    shadersDisabledBody = "The game starts without shaders",
+    shadersInstalled = "Installed",
+    shadersNone = "No shaders installed.",
+    shadersBy = { author -> "By $author." },
+    updateBannerTitle = "New version ${GameVersions.CURRENT} available",
+    updateBannerBody = "Press Download and install it right now. Download the Windows version.",
+    updateBannerAction = "Download",
+    importAndUpdate = "Import & Update",
+    importShort = "Import",
+    onlinePromoTag = "ZIBELAN",
+    onlinePromoTitle = "Reloaded Online",
+    onlinePromoBody = "Reloaded OpenGMK does not include online play. For co-op online, download and use Zibelan's version.",
+    onlinePromoAction = "Go to Reloaded Online",
+    changeLater = "You can change it any time in Settings → Touch controls.",
     startPlaying = "Start playing",
     installToContinue = "Install the game to continue.",
     allReady = "All set. Enjoy Pokémon Reloaded!",
@@ -134,17 +278,135 @@ private val English = LauncherStrings(
     languageSpanishSubtitle = "Interfaz y texto del juego en español",
     languageEnglish = "English",
     languageEnglishSubtitle = "Interface and game text in English",
+    languagePortuguese = "Português",
+    languagePortugueseSubtitle = "Interface e texto do jogo em português",
     close = "Close",
 )
 
-fun launcherStrings(language: String): LauncherStrings = when (resolveLauncherLanguage(language)) {
-    "en" -> English
-    else -> Spanish
+private val Portuguese = LauncherStrings(
+    code = "pt",
+    welcomeTo = "BEM-VINDO AO",
+    brandTitle = "RELOADED OPENGMK",
+    welcomeSubtitle = "Launcher não oficial de Pokémon Reloaded, feito pelo Klisee para a comunidade.",
+    continueLabel = "Continuar",
+    nextStep = "Continuar",
+    stepOf = { step, total -> "Passo $step de $total" },
+    back = "Voltar",
+    skip = "Pular",
+    language = "Idioma",
+    lightTheme = "Tema claro",
+    darkTheme = "Tema escuro",
+    installNeeded = "Passo importante",
+    installTitle = "Você precisa do jogo",
+    installBody = "Este launcher não inclui nenhum arquivo do jogo. Baixe-o do blog oficial ou importe o zip que você já tem.",
+    gameReady = "Jogo pronto",
+    noGame = "Nenhum jogo instalado",
+    importToContinue = "Importe o zip para continuar",
+    importZipNoteTitle = "Qual zip escolher",
+    importZipNote = "Escolha o zip de Pokémon Reloaded do jeito que foi baixado, ou a pasta onde você já o extraiu (a que tem o .exe e a pasta data). Precisa ser o zip de PC: o pacote «Data» do Android não inclui o jogo, então não serve aqui.",
+    downloading = "Importando…",
+    importing = "Importando…",
+    download = "Baixar",
+    downloadFromBlog = "Baixar do blog",
+    importZip = "Importar um zip",
+    almostReady = "Quase pronto",
+    howToPlay = "Como você quer jogar",
+    keepScreenOn = "Manter a tela ligada",
+    keepScreenOnSubtitle = "Evita que o celular bloqueie durante uma batalha longa",
+    touchControlsNote = "Escolha como você quer controlar o jogo na tela sensível ao toque.",
+    controlsReloadedTitle = "Controles do Reloaded OpenGMK",
+    controlsReloadedBody = "Joystick, botões Z X C V e atalhos no alto. O layout de sempre, que muita gente já conhece.",
+    controlsOfficialTitle = "Controles oficiais",
+    controlsOfficialBody = "O layout da versão oficial do Android: botões nas laterais e joystick. Do jeito que os criadores do jogo querem que você jogue.",
+    touchScreenTitle = "Controles de toque",
+    controlsGroup = "Controles",
+    movementGroup = "Movimento",
+    joystickTitle = "Joystick",
+    joystickBody = "Alavanca analógica: move em qualquer direção",
+    dpadTitle = "Direcional",
+    dpadBody = "Direcional de quatro direções, com vibração ao tocar",
+    sizeGroup = "Transparência e tamanho",
+    opacityTitle = "Opacidade dos botões",
+    scaleTitle = "Tamanho dos botões",
+    editorsGroup = "Editores",
+    layoutEditorTitle = "Posição e tamanho",
+    layoutEditorBody = "Arraste e redimensione por perfil (Exploração, Batalha…)",
+    spritePacksTitle = "Sprites e pacotes",
+    spritePacksBody = "Troque a imagem de um botão ou importe um pacote",
+    spriteColorsTitle = "Sprites e cores",
+    spriteColorsBody = "Troque a imagem de um botão, a cor ou a vibração",
+    launcherControlsNote = "Os controles são desenhados pelo launcher. As mudanças valem na próxima vez que você entrar no jogo.",
+    officialControlsNote = "Os controles são desenhados pelo próprio jogo. O launcher não desenha nenhum, então a personalização não se aplica.",
+    shadersTitle = "Shaders",
+    shadersRowSubtitle = "Ative ou desative os shaders instalados",
+    shadersGeneral = "Geral",
+    shadersEnableTitle = "Ativar shaders",
+    shadersEnabledBody = "Os shaders são carregados ao iniciar o jogo",
+    shadersDisabledBody = "O jogo inicia sem shaders",
+    shadersInstalled = "Instalados",
+    shadersNone = "Nenhum shader instalado.",
+    shadersBy = { author -> "Por $author." },
+    updateBannerTitle = "Nova versão ${GameVersions.CURRENT} disponível",
+    updateBannerBody = "Toque em Baixar e instale agora mesmo. Baixe a versão para Windows.",
+    updateBannerAction = "Baixar",
+    importAndUpdate = "Importar e Atualizar",
+    importShort = "Importar",
+    onlinePromoTag = "ZIBELAN",
+    onlinePromoTitle = "Reloaded Online",
+    onlinePromoBody = "O Reloaded OpenGMK não inclui online. Para jogar online em cooperação, baixe e use a versão do Zibelan.",
+    onlinePromoAction = "Ir para o Reloaded Online",
+    changeLater = "Você pode mudar quando quiser em Ajustes → Controles de toque.",
+    startPlaying = "Começar a jogar",
+    installToContinue = "Instale o jogo para continuar.",
+    allReady = "Tudo pronto. Aproveite Pokémon Reloaded!",
+    canChangeLater = "Você pode mudar qualquer ajuste depois.",
+    languageTitle = "Idioma",
+    languageAuto = "Automático",
+    languageAutoSubtitle = "Segue o idioma do dispositivo",
+    languageSpanish = "Español",
+    languageSpanishSubtitle = "Interfaz y texto del juego en español",
+    languageEnglish = "English",
+    languageEnglishSubtitle = "Interface and game text in English",
+    languagePortuguese = "Português",
+    languagePortugueseSubtitle = "Interface e texto do jogo em português",
+    close = "Fechar",
+)
+
+/**
+ * Idioma de la interfaz, en un estado de Compose: leerlo dentro de una composición hace que esa
+ * parte se vuelva a dibujar al cambiar de idioma, y leerlo fuera (en un botón, en un mensaje) da
+ * el valor de ese momento. Por eso `tr` sirve en cualquier sitio.
+ */
+object UiLanguage {
+    var code by mutableStateOf("es")
+        private set
+
+    /** Fija el idioma a partir del ajuste guardado (`auto`, `es`, `en` o `pt`). */
+    fun set(setting: String) {
+        code = resolveLauncherLanguage(setting)
+    }
+}
+
+/** Devuelve el texto en el idioma de la interfaz: `tr("Cerrar", "Close", "Fechar")`. */
+fun tr(es: String, en: String, pt: String): String = when (UiLanguage.code) {
+    "en" -> en
+    "pt" -> pt
+    else -> es
+}
+
+fun launcherStrings(language: String): LauncherStrings {
+    // Se lee para que quien llame se vuelva a dibujar cuando cambie el idioma.
+    UiLanguage.code
+    return when (resolveLauncherLanguage(language)) {
+        "en" -> English
+        "pt" -> Portuguese
+        else -> Spanish
+    }
 }
 
 fun resolveLauncherLanguage(language: String): String = when (language) {
-    "es", "en" -> language
-    else -> systemLanguage().lowercase().take(2).let { if (it == "en") "en" else "es" }
+    "es", "en", "pt" -> language
+    else -> systemLanguage().lowercase().take(2).let { if (it == "en" || it == "pt") it else "es" }
 }
 
 val LocalLauncherStrings = staticCompositionLocalOf { Spanish }

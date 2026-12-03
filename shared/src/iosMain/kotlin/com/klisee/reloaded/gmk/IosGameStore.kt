@@ -118,9 +118,7 @@ class IosGameStore(
     override fun modsEnabled(): Boolean = false
     override fun mods(): List<ModEntry> = emptyList()
     override fun setModsEnabled(enabled: Boolean) = Unit
-    override fun importMod(file: PickedFile): Result<String> =
-        Result.failure(IllegalStateException("Los mods no están disponibles en iOS."))
-    override fun setModEnabled(entry: ModEntry, enabled: Boolean) = Unit
+    override fun setModEnabled(entry: ModEntry, enabled: Boolean): List<ModEntry> = emptyList()
 
     override fun logText(): String {
         val data = NSData.dataWithContentsOfFile("$documents/emulator.log") ?: return ""

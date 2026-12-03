@@ -303,6 +303,14 @@ fn load_touch() {
                     crate::touch_controls::set_sprite_opacity(opacity);
                 }
             },
+            // Interfaz tactil del propio juego (1.9.3). Apagada por defecto: el launcher ya dibuja
+            // los suyos y encenderla a la vez los pondria uno sobre otro.
+            "game_overlay" => crate::game_touch::set_enabled(value == "1" || value == "true"),
+            "game_overlay_alpha" => {
+                if let Ok(alpha) = value.parse::<f32>() {
+                    crate::game_touch::set_alpha(alpha);
+                }
+            },
             _ => {
                 if let Some(target) = name.strip_prefix("pos.") {
                     let mut parts = value.split(',');
@@ -1627,7 +1635,7 @@ pub fn android_entry(app: AndroidApp) {
         }
         // The pump keeps running when the game thread is stuck, so it can also drive the no-audio
         // timeout; the first sound is picked up here as soon as the audio callback sets the flag.
-        crate::game_ready::poll(crate::game::audio::sound_started() || nj_tool_ready());
+        crate::game_ready::poll(crate::game_ready::is_ready_to_show() || nj_tool_ready());
         if resumed && surface_retry.elapsed() >= Duration::from_millis(100) {
             surface_retry = Instant::now();
             if let Some(window) = game_app.native_window() {

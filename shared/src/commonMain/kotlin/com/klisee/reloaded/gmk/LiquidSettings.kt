@@ -43,7 +43,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -84,49 +83,22 @@ fun LiquidSettingsScreen(
     onControls: () -> Unit,
     onFps: () -> Unit,
     onUpdates: (() -> Unit)? = null,
+    onLanguage: () -> Unit,
+    onAppearance: () -> Unit,
+    onGraphics: () -> Unit,
     onChanged: () -> Unit,
 ) {
     var status by remember(revision) { mutableStateOf(repo.status()) }
     val installed = status as? GameStatus.Ready
     var language by remember { mutableStateOf(settings.language) }
-    var showLanguage by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-
-    if (showLanguage) {
-        AlertDialog(
-            onDismissRequest = { showLanguage = false },
-            title = { Text("Idioma del juego") },
-            text = {
-                Column {
-                    listOf(
-                        "auto" to "Automático",
-                        "es" to "Español",
-                        "en" to "English",
-                    ).forEach { (value, label) ->
-                        TextButton(
-                            onClick = {
-                                language = value
-                                settings.language = value
-                                showLanguage = false
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(label, modifier = Modifier.weight(1f), textAlign = TextAlign.Start)
-                            if (language == value) Icon(Icons.Filled.Check, contentDescription = null)
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showLanguage = false }) { Text("Cerrar") } },
-        )
-    }
 
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("Borrar el juego") },
-            text = { Text("Se borrará la copia extraída (${formatBytes(installed?.sizeBytes ?: 0)}). Tus partidas guardadas también se perderán.") },
+            title = { Text(tr("Borrar el juego", "Delete the game", "Excluir o jogo")) },
+            text = { Text(tr("Se borrará la copia extraída (${formatBytes(installed?.sizeBytes ?: 0)}). Tus partidas guardadas también se perderán.", "The extracted copy (${formatBytes(installed?.sizeBytes ?: 0)}) will be deleted. Your saved games will also be lost.", "A cópia extraída (${formatBytes(installed?.sizeBytes ?: 0)}) será excluída. Seus jogos salvos também serão perdidos.")) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
@@ -135,19 +107,19 @@ fun LiquidSettingsScreen(
                         status = repo.status()
                         onChanged()
                     }
-                }) { Text("Borrar", color = MaterialTheme.colorScheme.error) }
+                }) { Text(tr("Borrar", "Delete", "Excluir"), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(tr("Cancelar", "Cancel", "Cancelar")) } },
         )
     }
 
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text("Ajustes", style = MaterialTheme.typography.titleLarge) },
+                title = { Text(tr("Ajustes", "Settings", "Configurações"), style = MaterialTheme.typography.titleLarge) },
                 navigationIcon = {
                     TextButton(onClick = onClose) {
-                        Text("Cerrar", color = MaterialTheme.colorScheme.primary)
+                        Text(tr("Cerrar", "Close", "Fechar"), color = MaterialTheme.colorScheme.primary)
                     }
                 },
                 colors = reloadedTopBarColors(),
@@ -192,28 +164,33 @@ fun LiquidSettingsScreen(
                 )
                 LiquidRow(
                     icon = Icons.Filled.Palette,
-                    title = "Cambiar tema",
+                    title = tr("Cambiar tema", "Change theme", "Alterar tema"),
                     subtitle = if (theme == "liquid") "Liquid Glass" else "Material You",
                     onClick = { onThemeChange(if (theme == "liquid") "material" else "liquid") },
                 )
             }
 
-            LiquidGroup(title = "Juego") {
+            LiquidGroup(title = tr("Juego", "Game", "Jogo")) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    LiquidStat("Versión", installed?.version ?: "—", Modifier.weight(1f))
-                    LiquidStat("Tamaño", installed?.let { formatBytes(it.sizeBytes) } ?: "—", Modifier.weight(1f))
-                    LiquidStat("Instalado", installed?.let { formatDate(it.installedAt) } ?: "—", Modifier.weight(1f))
+                    LiquidStat(tr("Versión", "Version", "Versão"), installed?.version ?: "—", Modifier.weight(1f))
+                    LiquidStat(tr("Tamaño", "Size", "Tamanho"), installed?.let { formatBytes(it.sizeBytes) } ?: "—", Modifier.weight(1f))
+                    LiquidStat(tr("Instalado", "Installed", "Instalado"), installed?.let { formatDate(it.installedAt) } ?: "—", Modifier.weight(1f))
                 }
                 HorizontalDivider(modifier = Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                LiquidRow(Icons.Filled.Build, "Gestionar mods", "Activa o desactiva los mods instalados", onClick = onMods)
+                LiquidRow(
+                    Icons.Filled.Build,
+                    launcherStrings(settings.language).shadersTitle,
+                    launcherStrings(settings.language).shadersRowSubtitle,
+                    onClick = onMods,
+                )
                 HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 LiquidRow(
                     Icons.Filled.Save,
-                    "Mis partidas",
-                    if (installed == null) "El juego no está instalado" else "Consulta, importa y exporta tus partidas",
+                    tr("Mis partidas", "My saves", "Meus jogos salvos"),
+                    if (installed == null) tr("El juego no está instalado", "The game is not installed", "O jogo não está instalado") else tr("Consulta, importa y exporta tus partidas", "View, import and export your saves", "Veja, importe e exporte seus jogos salvos"),
                     enabled = installed != null,
                     onClick = onSaves,
                 )
@@ -221,92 +198,63 @@ fun LiquidSettingsScreen(
                     HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                     LiquidRow(
                         Icons.Filled.Delete,
-                        "Borrar el juego",
-                        "Libera ${formatBytes(installed.sizeBytes)}",
+                        tr("Borrar el juego", "Delete the game", "Excluir o jogo"),
+                        tr("Libera ${formatBytes(installed.sizeBytes)}", "Frees ${formatBytes(installed.sizeBytes)}", "Libera ${formatBytes(installed.sizeBytes)}"),
                         danger = true,
                         onClick = { confirmDelete = true },
                     )
                 }
             }
 
-            LiquidGroup(title = "General") {
+            LiquidGroup(title = tr("General", "General", "Geral")) {
                 LiquidRow(
                     Icons.Filled.Language,
-                    "Idioma",
+                    tr("Idioma", "Language", "Idioma"),
                     when (language) {
                         "es" -> "Español"
                         "en" -> "English"
-                        else -> "Automático"
+                        "pt" -> "Português"
+                        else -> tr("Automático", "Automatic", "Automático")
                     },
-                    onClick = { showLanguage = true },
+                    onClick = onLanguage,
                 )
                 HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                LiquidRow(Icons.Filled.VideogameAsset, "Controles táctiles", "Estilo, movimiento y editores", onClick = onTouch)
+                LiquidRow(Icons.Filled.VideogameAsset, tr("Controles táctiles", "Touch controls", "Controles de toque"), tr("Estilo, movimiento y editores", "Style, movement and editors", "Estilo, movimento e editores"), onClick = onTouch)
                 HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                LiquidRow(Icons.Filled.SportsEsports, "Mando", "Botones y prueba del mando", onClick = onControls)
+                LiquidRow(Icons.Filled.SportsEsports, tr("Mando", "Controller", "Controle"), tr("Botones y prueba del mando", "Buttons and controller test", "Botões e teste do controle"), onClick = onControls)
                 HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                LiquidRow(Icons.Filled.Speed, "FPS y pantalla", "Framerate, aspecto y contador", onClick = onFps)
+                LiquidRow(Icons.Filled.Speed, tr("FPS y pantalla", "FPS and display", "FPS e tela"), tr("Framerate, aspecto y contador", "Framerate, aspect ratio and counter", "Taxa de quadros, proporção e contador"), onClick = onFps)
             }
 
-            LiquidGroup(title = "Apariencia") {
-                LiquidRow(
-                    Icons.Filled.DarkMode,
-                    "Modo oscuro",
-                    when (darkMode) {
-                        "dark" -> "Siempre oscuro"
-                        "light" -> "Siempre claro"
-                        else -> "Sigue al sistema"
-                    },
-                    selected = darkMode == "auto",
-                    onClick = { onDarkModeChange("auto") },
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                LiquidRow(
-                    Icons.Filled.LightMode,
-                    "Modo claro forzado",
-                    "Útil si el sistema no informa el tema",
-                    selected = darkMode == "light",
-                    onClick = { onDarkModeChange("light") },
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                LiquidRow(
-                    Icons.Filled.Nightlight,
-                    "Modo oscuro forzado",
-                    "Negro y azul, como Windows 11",
-                    selected = darkMode == "dark",
-                    onClick = { onDarkModeChange("dark") },
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            LiquidGroup(title = tr("Apariencia", "Appearance", "Aparência")) {
                 LiquidRow(
                     Icons.Filled.Palette,
-                    "Material You",
-                    "Colores del sistema",
-                    selected = theme == "material",
-                    onClick = { onThemeChange("material") },
+                    tr("Apariencia", "Appearance", "Aparência"),
+                    tr("Tema claro u oscuro y estilo visual", "Light or dark theme and visual style", "Tema claro ou escuro e estilo visual"),
+                    onClick = onAppearance,
                 )
                 HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 LiquidRow(
-                    Icons.Filled.CatchingPokemon,
-                    "Liquid Glass",
-                    "Cristal neutro adaptativo",
-                    selected = theme == "liquid",
-                    onClick = { onThemeChange("liquid") },
+                    Icons.Filled.Speed,
+                    tr("Gráficos", "Graphics", "Gráficos"),
+                    tr("Renderizador, imagen, pantalla y FPS", "Renderer, picture, screen and FPS", "Renderizador, imagem, tela e FPS"),
+                    onClick = onGraphics,
                 )
             }
 
-            LiquidGroup(title = "Ayuda") {
+            LiquidGroup(title = tr("Ayuda", "Help", "Ajuda")) {
                 if (onUpdates != null) {
                     LiquidRow(
                         Icons.Filled.SystemUpdate,
-                        "Actualizaciones",
-                        "Busca, descarga e instala versiones nuevas",
+                        tr("Actualizaciones", "Updates", "Atualizações"),
+                        tr("Busca, descarga e instala versiones nuevas", "Check for, download and install new versions", "Procura, baixa e instala novas versões"),
                         onClick = onUpdates,
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 }
-                LiquidRow(Icons.Filled.Article, "Logs", "Comparte los logs si algo falla", onClick = onLogs)
+                LiquidRow(Icons.Filled.Article, "Logs", tr("Comparte los logs si algo falla", "Share the logs if something fails", "Compartilhe os logs se algo falhar"), onClick = onLogs)
                 HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                LiquidRow(Icons.Filled.Info, "Acerca de", "Versión, créditos y aviso", onClick = onAbout)
+                LiquidRow(Icons.Filled.Info, tr("Acerca de", "About", "Sobre"), tr("Versión, créditos y aviso", "Version, credits and notice", "Versão, créditos e aviso"), onClick = onAbout)
             }
 
             Spacer(Modifier.height(BottomNavSpace))

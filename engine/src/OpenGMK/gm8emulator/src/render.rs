@@ -188,6 +188,112 @@ pub struct CrtSettings {
     pub saturation: f32,
     pub glow: f32,
     pub corner: f32,
+    /// Filtro de escalado: 0 sin filtro (píxeles), 1 bilineal, 2 bilineal nítido, 3 Scale2x.
+    #[serde(default)]
+    pub filter: f32,
+    /// Fuerza de la rejilla entre píxeles del juego (pantalla LCD).
+    #[serde(default)]
+    pub grid: f32,
+    /// Cuánto se pasa a blanco y negro.
+    #[serde(default)]
+    pub gray: f32,
+    /// Cuánto se tiñe de sepia.
+    #[serde(default)]
+    pub sepia: f32,
+    /// Corrección de color de la pantalla de la Game Boy Advance.
+    #[serde(default)]
+    pub gba: f32,
+    /// Cuánto se invierten los colores (0 nada, 1 negativo).
+    #[serde(default)]
+    pub invert: f32,
+    /// Niveles por canal al posterizar; 0 desactiva el efecto.
+    #[serde(default)]
+    pub posterize: f32,
+    /// Tamaño del bloque en píxeles del juego; 0 desactiva el mosaico.
+    #[serde(default)]
+    pub pixelate: f32,
+    /// Contraste que se suma a 1: 0 no cambia nada, 0.4 es un 40 % más.
+    #[serde(default)]
+    pub contrast: f32,
+    /// Giro del tono, en vueltas completas de la rueda de color (0 a 1).
+    #[serde(default)]
+    pub hue: f32,
+    /// Temperatura del color: negativo enfría hacia el azul, positivo calienta hacia el naranja.
+    #[serde(default)]
+    pub temperature: f32,
+    /// Fuerza del contorno oscuro que se dibuja en los bordes de color.
+    #[serde(default)]
+    pub edge: f32,
+    /// Fuerza del enfoque.
+    #[serde(default)]
+    pub sharpen: f32,
+    /// Cuánto se pinta la imagen de un solo color (monocromo de fósforo).
+    #[serde(default)]
+    pub tint: f32,
+    /// Color de ese monocromo, de 0 a 1 por canal.
+    #[serde(default)]
+    pub tint_r: f32,
+    #[serde(default)]
+    pub tint_g: f32,
+    #[serde(default)]
+    pub tint_b: f32,
+    /// Tramado ordenado al reducir colores.
+    #[serde(default)]
+    pub dither: f32,
+    /// Temblor horizontal de las líneas, como una cinta de vídeo.
+    #[serde(default)]
+    pub wobble: f32,
+    /// Cuánto se pasa la imagen a un degradado entre dos colores (duotono).
+    #[serde(default)]
+    pub duo: f32,
+    #[serde(default)]
+    pub dark_r: f32,
+    #[serde(default)]
+    pub dark_g: f32,
+    #[serde(default)]
+    pub dark_b: f32,
+    #[serde(default)]
+    pub light_r: f32,
+    #[serde(default)]
+    pub light_g: f32,
+    #[serde(default)]
+    pub light_b: f32,
+    /// Fuerza del semitono de puntos, como un cómic impreso.
+    #[serde(default)]
+    pub halftone: f32,
+    /// Fuerza del efecto de relieve.
+    #[serde(default)]
+    pub emboss: f32,
+    /// Cuánto se oscurecen las líneas alternas, como un televisor entrelazado.
+    #[serde(default)]
+    pub interlace: f32,
+    /// Cuánto se corre el color en horizontal, como una señal de vídeo antigua.
+    #[serde(default)]
+    pub bleed: f32,
+    /// Fuerza de los saltos aleatorios de bandas, como una señal rota.
+    #[serde(default)]
+    pub glitch: f32,
+    /// Amplitud de las ondas que deforman la imagen, como mirar a través del agua.
+    #[serde(default)]
+    pub wave: f32,
+    /// Umbral de brillo a partir del cual se invierten los colores; 0 lo desactiva.
+    #[serde(default)]
+    pub solarize: f32,
+    /// Curva de brillo de las sombras: positivo las aclara y negativo las oscurece.
+    #[serde(default)]
+    pub gamma: f32,
+    /// Cambio de canales de color: 1 rojo↔azul, 2 y 3 y 4 rotaciones.
+    #[serde(default)]
+    pub swap: f32,
+    /// Cuánto se pasa la imagen a colores de cámara térmica.
+    #[serde(default)]
+    pub heatmap: f32,
+    /// Desenfoque de arriba y abajo, como una maqueta (tilt-shift).
+    #[serde(default)]
+    pub tilt: f32,
+    /// Fuerza del efecto de cinta VHS: croma corrido, temblor, banda de seguimiento y ruido.
+    #[serde(default)]
+    pub vhs: f32,
 }
 
 impl Default for CrtSettings {
@@ -205,12 +311,51 @@ impl Default for CrtSettings {
             saturation: 1.08,
             glow: 0.15,
             corner: 0.07,
+            filter: 0.0,
+            grid: 0.0,
+            gray: 0.0,
+            sepia: 0.0,
+            gba: 0.0,
+            invert: 0.0,
+            posterize: 0.0,
+            pixelate: 0.0,
+            contrast: 0.0,
+            hue: 0.0,
+            temperature: 0.0,
+            edge: 0.0,
+            sharpen: 0.0,
+            tint: 0.0,
+            tint_r: 0.0,
+            tint_g: 0.0,
+            tint_b: 0.0,
+            dither: 0.0,
+            wobble: 0.0,
+            duo: 0.0,
+            dark_r: 0.0,
+            dark_g: 0.0,
+            dark_b: 0.0,
+            light_r: 0.0,
+            light_g: 0.0,
+            light_b: 0.0,
+            halftone: 0.0,
+            emboss: 0.0,
+            interlace: 0.0,
+            bleed: 0.0,
+            glitch: 0.0,
+            wave: 0.0,
+            solarize: 0.0,
+            gamma: 0.0,
+            swap: 0.0,
+            heatmap: 0.0,
+            tilt: 0.0,
+            vhs: 0.0,
         }
     }
 }
 
 impl CrtSettings {
-    /// A no-op CRT setup, used when only another post-process (Game Boy palette) is active.
+    /// A no-op setup: the base of every non-CRT shader, and what is used when only another
+    /// post-process (Game Boy palette) is active.
     pub fn neutral() -> Self {
         Self {
             curvature: 0.0,
@@ -225,6 +370,44 @@ impl CrtSettings {
             saturation: 1.0,
             glow: 0.0,
             corner: 0.0,
+            filter: 0.0,
+            grid: 0.0,
+            gray: 0.0,
+            sepia: 0.0,
+            gba: 0.0,
+            invert: 0.0,
+            posterize: 0.0,
+            pixelate: 0.0,
+            contrast: 0.0,
+            hue: 0.0,
+            temperature: 0.0,
+            edge: 0.0,
+            sharpen: 0.0,
+            tint: 0.0,
+            tint_r: 0.0,
+            tint_g: 0.0,
+            tint_b: 0.0,
+            dither: 0.0,
+            wobble: 0.0,
+            duo: 0.0,
+            dark_r: 0.0,
+            dark_g: 0.0,
+            dark_b: 0.0,
+            light_r: 0.0,
+            light_g: 0.0,
+            light_b: 0.0,
+            halftone: 0.0,
+            emboss: 0.0,
+            interlace: 0.0,
+            bleed: 0.0,
+            glitch: 0.0,
+            wave: 0.0,
+            solarize: 0.0,
+            gamma: 0.0,
+            swap: 0.0,
+            heatmap: 0.0,
+            tilt: 0.0,
+            vhs: 0.0,
         }
     }
 }
@@ -720,6 +903,14 @@ pub trait RendererTrait {
     fn set_gb(&mut self, _settings: Option<GbSettings>) {}
     fn set_gb_inverted(&mut self, _inverted: bool) {}
     fn present(&mut self, window_width: u32, window_height: u32, scaling: Scaling);
+
+    /// Devuelve el lienzo del juego en RGBA (ancho, alto, píxeles) para el servidor web.
+    ///
+    /// Es opcional: los backends que no lo implementen devuelven `None` y el servidor simplemente
+    /// no manda imagen. El lienzo es el del juego (320x180), no la ventana escalada.
+    fn canvas_rgba(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
     /// Presents one surface, stretched over the whole window. Used by the game's information window,
     /// which is drawn at window resolution instead of the game's small framebuffer.
     fn present_surface(&mut self, surface: AtlasRef, window_width: u32, window_height: u32);

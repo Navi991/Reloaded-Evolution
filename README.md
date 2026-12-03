@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licencia-GPL--2.0--only-515050?style=flat-square" alt="Licencia GPL-2.0-only"></a>
-  <img src="https://img.shields.io/badge/versi%C3%B3n-1.0.0-5865F2?style=flat-square" alt="Versión 1.0.0">
+  <img src="https://img.shields.io/badge/versi%C3%B3n-1.1.0-5865F2?style=flat-square" alt="Versión 1.1.0">
   <img src="https://img.shields.io/badge/Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android">
   <img src="https://img.shields.io/badge/Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux">
   <img src="https://img.shields.io/badge/Windows-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows">
@@ -38,7 +38,7 @@ Windows ni usa Wine: ejecuta el juego original sobre **OpenGMK**, una reimplemen
 del motor de Game Maker 8.
 
 La app aporta lo que rodea al juego: importar el `.zip`, lanzarlo, controles táctiles, ajustes,
-gestión de partidas, mods y logs. El juego y sus archivos no se modifican.
+gestión de partidas, shaders y logs. El juego y sus archivos no se modifican.
 
 ## Plataformas
 
@@ -66,16 +66,22 @@ actualización y se perderían los datos privados.
 - Controles táctiles por perfil, con editor de posición, tamaño, visibilidad y sprites.
 - Mandos físicos y reasignación de controles.
 - Gestión de partidas: importar, exportar, borrar y mover entre ranuras.
-- Mods y paquetes de controles.
-- Ajustes de vídeo, frames, tema y apariencia.
+- 53 shaders (CRT, Game Boy y Game Boy Color, Escala x4, VHS con sonido de cinta, duotonos, semitono...), hasta 2 a la vez, y paquetes de controles.
+- Ajustes de vídeo, frames, tema y apariencia, divididos en submenús (Idioma, Apariencia, Gráficos).
+- Interfaz y juego en español, inglés y portugués.
 - Logs compartibles desde la propia app.
-- Interfaz compartida con Compose Multiplatform y temas Material You y Liquid Glass.
+- Interfaz compartida con Compose Multiplatform y tres estilos: Material You, PixelReloaded y Liquid Glass (morados, fuente Pixelify Sans e iconos de pixel art).
+- Avisos y licencias de todos los componentes de terceros, con el texto completo, dentro de la app.
 
 ## Qué necesitas
 
 Los archivos originales de **Pokémon Reloaded**, disponibles en el blog de F3R:
 
-[The Last Beta 1.9.2](https://pokemon-reloaded.blogspot.com/2026/08/the-last-beta-192.html)
+[The Last Beta 1.9.3](https://pokemon-reloaded.blogspot.com/2026/12/the-last-beta-193.html)
+
+Desde la 1.9.3 el lanzador oficial de Windows lleva el ejecutable del juego cifrado dentro, así
+que se importa el **zip de PC** sin más: la app lo desempaqueta al instalarlo. El paquete "Data"
+que se usa en Android no sirve aquí, porque no incluye el ejecutable.
 
 Este repositorio no incluye el juego ni sus assets. Tampoco se distribuyen con los instaladores.
 
@@ -143,12 +149,44 @@ Este proyecto se distribuye bajo la **GNU General Public License v2.0, solo esta
 Los archivos originales de Pokémon Reloaded no forman parte de este repositorio ni se distribuyen
 con la app; son obra de F3R Productions y se rigen por sus propios términos.
 
+### Componentes de terceros
+
+Reloaded OpenGMK usa software libre de terceros. Todos los textos de licencia están en la carpeta
+[`licenses/`](licenses) y se pueden leer también dentro de la app, en **Ajustes → Acerca de → Avisos
+y licencias**.
+
+| Componente | Para qué sirve | Licencia |
+| --- | --- | --- |
+| [OpenGMK](https://github.com/OpenGMK/OpenGMK) | El motor de Game Maker 8 | GPL-2.0-only |
+| [wgpu](https://github.com/gfx-rs/wgpu) y naga | Gráficos modernos (Vulkan, Metal, DirectX) y traducción de shaders | MIT OR Apache-2.0 |
+| [ash](https://github.com/ash-rs/ash) | Enlace de Rust con Vulkan | MIT OR Apache-2.0 |
+| [glow](https://github.com/grovesNL/glow) | Acceso a OpenGL y OpenGL ES | MIT OR Apache-2.0 OR Zlib |
+| [imgui-rs](https://github.com/imgui-rs/imgui-rs) | Interfaz de depuración | MIT OR Apache-2.0 |
+| ramen | Ventanas multiplataforma | Zlib |
+| [rustysynth](https://github.com/sinshu/rustysynth) | Sintetizador MIDI con SoundFont | MIT |
+| [libsoundio](https://github.com/andrewrk/libsoundio) | Salida de audio en escritorio | MIT |
+| [Compose Multiplatform](https://github.com/JetBrains/compose-multiplatform), AndroidX, Kotlin y kotlinx | La interfaz y la base del launcher | Apache-2.0 |
+| [Coil](https://github.com/coil-kt/coil) | Carga de imágenes | Apache-2.0 |
+| [Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) (Kyant0) | El efecto de cristal de Liquid Glass | Apache-2.0 |
+| [FileKit](https://github.com/vinceglb/FileKit) | Selector de archivos | MIT |
+| [Pixelify Sans](https://github.com/eifetx/Pixelify-Sans) | Fuente de pixel art de PixelReloaded | SIL OFL 1.1 |
+| [Google Sans Flex](https://github.com/googlefonts/googlesans-flex) | Fuente de la app | SIL OFL 1.1 |
+| [Inter](https://github.com/rsms/inter) | Fuente de los titulares | SIL OFL 1.1 |
+| [Pixelarticons](https://github.com/halfmage/pixelarticons) | Iconos de pixel art del tema Pixel | MIT |
+| [Xbox One vector gamepad](https://opengameart.org/content/8th-gen-console-vector-gamepad-collection) (TheHoodieGuy02) | El mando dibujado de la pantalla Controles | CC0 1.0 |
+| [Material Icons](https://github.com/google/material-design-icons) | Iconos de la interfaz | Apache-2.0 |
+
+El motor lleva además **212 paquetes de Rust** (MIT, Apache-2.0, Zlib, ISC, BSD y similares). Los avisos
+de derechos de autor y el texto de licencia de cada uno, tal como los distribuye su autor, están en
+[`licenses/rust-dependencies.txt`](licenses/rust-dependencies.txt).
+
 ## Créditos
 
 - **Pokémon Reloaded**, obra de **F3R Productions**: [el blog del juego](https://pokemon-reloaded.blogspot.com/)
 - **OpenGMK**, la reimplementación del motor: [github.com/OpenGMK/OpenGMK](https://github.com/OpenGMK/OpenGMK)
 - **LixarXDX**, por el rediseño de los controles táctiles y los controles clásicos.
-- **Google Sans Flex**, la tipografía de la app.
+- **Google Sans Flex** y **Pixelify Sans**, las tipografías de la app, e **Inter** para los titulares.
+- **Pixelarticons**, de Gerrit Halfmann, los iconos de pixel art del tema Pixel.
 
 Pokémon es una marca de Nintendo, Game Freak y Creatures. Este proyecto no está afiliado ni
 respaldado por ellos.

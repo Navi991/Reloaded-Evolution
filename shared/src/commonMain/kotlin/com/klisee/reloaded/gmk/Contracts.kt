@@ -41,6 +41,12 @@ data class ModEntry(
     val author: String,
     val description: String,
     val enabled: Boolean,
+    /** Nombre y descripción en inglés (`name_en` y `description_en` del manifiesto). */
+    val nameEn: String = "",
+    val descriptionEn: String = "",
+    /** Nombre y descripción en portugués (`name_pt` y `description_pt`). */
+    val namePt: String = "",
+    val descriptionPt: String = "",
 )
 
 interface SettingsStore {
@@ -114,8 +120,13 @@ interface GameStore {
     fun modsEnabled(): Boolean
     fun mods(): List<ModEntry>
     fun setModsEnabled(enabled: Boolean)
-    fun importMod(file: PickedFile): Result<String>
-    fun setModEnabled(entry: ModEntry, enabled: Boolean)
+    fun importMod(file: PickedFile): Result<String> = Result.failure(IllegalStateException("No disponible."))
+    /** Reloaded Evolution: true si es un mod de contenido (data/, scripts/ o exe=) y no un shader. */
+    fun isContentMod(entry: ModEntry): Boolean = false
+    /** Reloaded Evolution: nombre y bytes del .exe del juego instalado (GM8 en claro), para modding. */
+    fun gameExeForExport(): Pair<String, ByteArray>? = null
+    /** Activa o desactiva un shader o mod. Devuelve los shaders que se apagaron por el límite de dos a la vez. */
+    fun setModEnabled(entry: ModEntry, enabled: Boolean): List<ModEntry>
     fun deleteMod(entry: ModEntry): Result<Unit> = Result.failure(IllegalStateException("No disponible."))
     /** 7.3.40: "original" o "evolution", segun el mod que este encendido. */
     fun savesMode(): String = "original"

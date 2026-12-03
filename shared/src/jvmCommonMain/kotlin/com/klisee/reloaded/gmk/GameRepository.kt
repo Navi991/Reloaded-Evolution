@@ -1,5 +1,6 @@
 package com.klisee.reloaded.gmk
 
+import com.klisee.reloaded.gmk.carrier.CarrierReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -16,7 +17,16 @@ import java.util.zip.ZipException
 import java.util.zip.ZipFile
 import kotlin.math.max
 
-class GameRepository(private val root: File) {
+class GameRepository(
+    private val root: File,
+    /**
+     * Lee el directorio central de un zip con el charset dado (`null` es UTF-8). Es un parámetro
+     * para poder probar el comportamiento de Android: allí un nombre que no es UTF-8 lanza
+     * `IllegalArgumentException: MALFORMED[1]` al recorrer las entradas, mientras que la JVM de
+     * escritorio lanza `ZipException` al abrir el archivo.
+     */
+    private val readZipEntries: (File, Charset?) -> List<ZipEntry> = ::readZipEntriesDefault,
+) {
 
     sealed interface Status {
         data object Missing : Status
@@ -172,6 +182,10 @@ class GameRepository(private val root: File) {
         val description: String,
         val enabled: Boolean,
         val manifest: File,
+        val nameEn: String = "",
+        val descriptionEn: String = "",
+        val namePt: String = "",
+        val descriptionPt: String = "",
     )
 
     fun modsEnabled(): Boolean {
@@ -196,6 +210,8 @@ class GameRepository(private val root: File) {
     fun mods(): List<ModEntry> {
         val dir = File(gameDir, "mods")
         if (!dir.isDirectory) return emptyList()
+        // Un estado anterior al límite puede traer más de dos activados: se recorta al listar.
+        enforceShaderLimit()
         return dir.listFiles().orEmpty()
             .filter { it.isDirectory && File(it, "mod.ini").isFile }
             .sortedBy { it.name.lowercase() }
@@ -214,6 +230,10 @@ class GameRepository(private val root: File) {
                     description = values["description"].orEmpty(),
                     enabled = values["enabled"].orEmpty().lowercase().let { it != "0" && it != "false" && it != "no" && it != "off" },
                     manifest = manifest,
+                    nameEn = values["name_en"].orEmpty(),
+                    descriptionEn = values["description_en"].orEmpty(),
+                    namePt = values["name_pt"].orEmpty(),
+                    descriptionPt = values["description_pt"].orEmpty(),
                 )
             }
     }
@@ -227,15 +247,6 @@ class GameRepository(private val root: File) {
         File(gameDir, "navilan-mod-online.exe").delete()
         runCatching { njSyncSaves() }
         Unit
-    }
-
-    fun setModEnabled(entry: ModEntry, enabled: Boolean) {
-        val lines = entry.manifest.readLines().toMutableList()
-        val index = lines.indexOfFirst { it.substringBefore('=').trim().equals("enabled", ignoreCase = true) }
-        val value = if (enabled) "1" else "0"
-        if (index >= 0) lines[index] = "enabled=$value" else lines.add("enabled=$value")
-        entry.manifest.writeText(lines.joinToString("\n") + "\n")
-        runCatching { njSyncSaves() }
     }
 
     fun importMod(zip: File): Result<String> = runCatching {
@@ -266,6 +277,87 @@ class GameRepository(private val root: File) {
         staging.deleteRecursively()
         runCatching { njSyncSaves() }
         id
+    }
+
+    /** Reloaded Evolution: un mod de contenido trae `data/`, `scripts/` o un `exe=` propio (no es un shader). */
+    fun isContentMod(folder: File): Boolean =
+        File(folder, "data").isDirectory || File(folder, "scripts").isDirectory ||
+            File(folder, "mod.ini").let { it.isFile && !manifestValue(it, "exe").isNullOrBlank() }
+
+    /** Reloaded Evolution: marca el zip de partidas como de Evolution si el mod está encendido. */
+    private fun njAddSeal(zip: File) {
+        if (!njSeal.isFile) return
+        val tmp = File(zip.parentFile, zip.name + ".tmp")
+        java.util.zip.ZipInputStream(zip.inputStream().buffered()).use { input ->
+            java.util.zip.ZipOutputStream(tmp.outputStream().buffered()).use { out ->
+                var entry = input.nextEntry
+                while (entry != null) {
+                    out.putNextEntry(java.util.zip.ZipEntry(entry.name))
+                    input.copyTo(out)
+                    out.closeEntry()
+                    input.closeEntry()
+                    entry = input.nextEntry
+                }
+                out.putNextEntry(java.util.zip.ZipEntry("data/partidas/evolution.sello"))
+                out.write("evolution\n".toByteArray())
+                out.closeEntry()
+            }
+        }
+        if (!tmp.renameTo(zip)) { tmp.copyTo(zip, overwrite = true); tmp.delete() }
+    }
+
+    /** Cuántos shaders pueden estar activos a la vez; el motor aplica el mismo límite. */
+    private val maxActiveShaders = 2
+
+    private fun manifestValue(manifest: File, key: String): String? =
+        manifest.readLines().firstOrNull { it.substringBefore('=').trim().equals(key, ignoreCase = true) && it.contains('=') }
+            ?.substringAfter('=')?.trim()
+
+    private fun writeManifestKey(manifest: File, key: String, value: String) {
+        val lines = manifest.readLines().toMutableList()
+        val index = lines.indexOfFirst { it.substringBefore('=').trim().equals(key, ignoreCase = true) }
+        if (index >= 0) lines[index] = "$key=$value" else lines.add("$key=$value")
+        manifest.writeText(lines.joinToString("\n") + "\n")
+    }
+
+    private fun isManifestEnabled(manifest: File): Boolean =
+        manifestValue(manifest, "enabled").orEmpty().lowercase().let { it != "0" && it != "false" && it != "no" && it != "off" }
+
+    /** Los shaders activados, del más antiguo al más reciente (`order`; sin él cuentan como los más antiguos). */
+    private fun enabledOldestFirst(): List<ModEntry> =
+        File(gameDir, "mods").listFiles().orEmpty()
+            .filter { it.isDirectory && File(it, "mod.ini").isFile && !isContentMod(it) }
+            .map { it to File(it, "mod.ini") }
+            .filter { (_, manifest) -> isManifestEnabled(manifest) }
+            .sortedWith(compareBy({ (_, manifest) -> manifestValue(manifest, "order")?.toLongOrNull() ?: 0L }, { (folder, _) -> folder.name }))
+            .map { (folder, manifest) -> ModEntry(folder.name, manifestValue(manifest, "name").orEmpty().ifEmpty { folder.name }, "", "", "", true, manifest,
+                nameEn = manifestValue(manifest, "name_en").orEmpty(), descriptionEn = "", namePt = manifestValue(manifest, "name_pt").orEmpty()) }
+
+    /** Si hay más de dos shaders activados, apaga los más antiguos. Devuelve los que apagó. */
+    fun enforceShaderLimit(): List<ModEntry> {
+        val list = enabledOldestFirst()
+        val off = list.take((list.size - maxActiveShaders).coerceAtLeast(0))
+        off.forEach { writeManifestKey(it.manifest, "enabled", "0") }
+        return off
+    }
+
+    /**
+     * Activa o desactiva un shader. Al activar se apunta cuándo, y si ya había dos activados se apaga
+     * el más antiguo: devuelve esos shaders para poder avisar.
+     */
+    fun setModEnabled(entry: ModEntry, enabled: Boolean): List<ModEntry> {
+        writeManifestKey(entry.manifest, "enabled", if (enabled) "1" else "0")
+        // Reloaded Evolution: los mods de contenido no son shaders ni cuentan para el límite.
+        if (entry.manifest.parentFile?.let(::isContentMod) == true) {
+            runCatching { njSyncSaves() }
+            return emptyList()
+        }
+        if (!enabled) return emptyList()
+        val newest = File(gameDir, "mods").listFiles().orEmpty()
+            .mapNotNull { File(it, "mod.ini").takeIf(File::isFile)?.let { m -> manifestValue(m, "order")?.toLongOrNull() } }
+            .maxOrNull() ?: 0L
+        writeManifestKey(entry.manifest, "order", (newest + 1).toString())
+        return enforceShaderLimit()
     }
 
     fun saveSlots(): List<SaveSlot> {
@@ -418,33 +510,24 @@ class GameRepository(private val root: File) {
         val folder = File(gameDir, "data/partidas")
         val files = folder.listFiles().orEmpty()
             .filter { it.name.startsWith("reloaded$index.") || it.name.startsWith("reloaded${index}_") }
-        if (files.isEmpty()) error("Esa partida ya no está.")
+        if (files.isEmpty()) error(tr("Esa partida ya no está.", "That save no longer exists.", "Esse jogo salvo não existe mais."))
         files.forEach { it.delete() }
     }
 
+    /**
+     * Exporta una ranura en el formato de la versión oficial: `ogmk-partidas.txt` con los hashes y
+     * los archivos bajo `data/partidas/`. Es el mismo zip que hace la app oficial, así que sirve en las dos.
+     */
     fun exportSlot(index: Int): Result<File> = runCatching {
-        val folder = File(gameDir, "data/partidas")
-        val files = folder.listFiles().orEmpty().filter { it.name.startsWith("reloaded$index.") }
-        if (files.isEmpty()) error("Esa partida está vacía.")
-        val out = File(root, "partida$index.zip")
-        java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { zip ->
-            files.forEach { file ->
-                zip.putNextEntry(java.util.zip.ZipEntry("partidas/" + file.name))
-                file.inputStream().use { it.copyTo(zip) }
-                zip.closeEntry()
-            }
-            if (njSeal.isFile) {
-                zip.putNextEntry(java.util.zip.ZipEntry("partidas/evolution.sello"))
-                zip.write("evolution\n".toByteArray())
-                zip.closeEntry()
-            }
-        }
+        val out = File(root, "reloaded-partidas.zip")
+        if (writeOfficialSavesZip(out, listOf(index)) == 0) error(tr("Esa partida está vacía.", "That save is empty.", "Esse jogo salvo está vazio."))
+        njAddSeal(out)
         out
     }
 
     fun importSlot(zip: File, index: Int): Result<Int> = runCatching {
         val folder = File(gameDir, "data/partidas")
-        if (!folder.isDirectory) error("Primero instala el juego.")
+        if (!folder.isDirectory) error(tr("Primero instala el juego.", "Install the game first.", "Instale o jogo primeiro."))
         njCheckZip(zip)
         val numbered = Regex("^reloaded\\d+(\\.|_)(.*)$", RegexOption.IGNORE_CASE)
         var written = 0
@@ -453,7 +536,8 @@ class GameRepository(private val root: File) {
             while (entry != null) {
                 val name = entry.name.substringAfterLast('/')
                 val match = numbered.find(name)
-                if (!entry.isDirectory && entry.name.startsWith("partidas/") && match != null) {
+                // Vale el zip de Reloaded OpenGMK («partidas/…») y el de la oficial («data/partidas/…»).
+                if (!entry.isDirectory && entry.name.removePrefix("data/").startsWith("partidas/") && match != null) {
                     val target = File(folder, "reloaded$index${match.groupValues[1]}${match.groupValues[2]}")
                     target.outputStream().use { input.copyTo(it) }
                     written++
@@ -462,40 +546,89 @@ class GameRepository(private val root: File) {
                 entry = input.nextEntry
             }
         }
-        if (written == 0) error("Ese zip no trae ninguna partida.")
+        if (written == 0) error(tr("Ese zip no trae ninguna partida.", "That zip contains no saves.", "Esse zip não contém nenhum jogo salvo."))
         written
     }
 
+    /** Todas las partidas, en el formato de la versión oficial (ver [exportSlot]). */
     fun exportSaves(): Result<File> = runCatching {
-        val data = File(gameDir, "data")
-        val out = File(root, "partidas.zip")
-        var written = 0
-        java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { zip ->
-            saveFolders.forEach { folder ->
-                val base = File(data, folder)
-                if (!base.isDirectory) return@forEach
-                base.walkTopDown().filter { it.isFile }.forEach { file ->
-                    zip.putNextEntry(java.util.zip.ZipEntry("$folder/" + file.relativeTo(base).invariantSeparatorsPath))
-                    file.inputStream().use { it.copyTo(zip) }
-                    zip.closeEntry()
-                    written++
-                }
+        val out = File(root, "reloaded-partidas.zip")
+        if (writeOfficialSavesZip(out, null) == 0) error(tr("No hay partidas que exportar.", "There are no saves to export.", "Não há jogos salvos para exportar."))
+        njAddSeal(out)
+        out
+    }
+
+    /**
+     * Escribe el zip de partidas con el formato de la oficial: primero el manifiesto
+     * `ogmk-partidas.txt` (cada archivo con su tamaño, su SHA-256 y su función, y al final el SHA-256
+     * de todo lo anterior) y después los archivos en `data/partidas/`. Solo van los archivos que la
+     * oficial conoce; cualquier otra cosa la rechazaría por estar fuera de la carpeta de partidas.
+     * Devuelve cuántas ranuras se escribieron.
+     */
+    private fun writeOfficialSavesZip(out: File, only: List<Int>?): Int {
+        val folder = File(gameDir, "data/partidas")
+        val nameRe = Regex("^reloaded(\\d+)(_bk)?\\.(savc|nfo|data)$", RegexOption.IGNORE_CASE)
+        val bySlot = sortedMapOf<Int, MutableList<Pair<File, String>>>()
+        for (file in folder.listFiles().orEmpty().filter { it.isFile }.sortedBy { it.name }) {
+            val m = nameRe.matchEntire(file.name) ?: continue
+            val slot = m.groupValues[1].toInt()
+            if (only != null && slot !in only) continue
+            val kind = when {
+                m.groupValues[2].isNotEmpty() -> "game-backup"
+                m.groupValues[3].equals("savc", true) -> "load"
+                m.groupValues[3].equals("nfo", true) -> "presentation"
+                else -> "auxiliary"
+            }
+            bySlot.getOrPut(slot) { mutableListOf() }.add(file to kind)
+        }
+        // Sin la partida en sí (.savc) la ranura no sirve de nada.
+        val slots = bySlot.filter { (_, list) -> list.any { (f, k) -> k == "load" && f.name.endsWith(".savc", true) } }
+        if (slots.isEmpty()) return 0
+        fun sha(bytes: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02X".format(it) }
+        val android = System.getProperty("java.vendor").orEmpty().contains("Android", true)
+        val manifest = StringBuilder()
+        manifest.append("OGMK_SAVES_ZIP 1\n")
+        manifest.append("product reloaded\n")
+        manifest.append("origin ").append(if (android) "android" else "windows").append('\n')
+        manifest.append("version 1.9.3 R4 (datos R5)\n")
+        val contents = mutableListOf<Pair<String, ByteArray>>()
+        for ((slot, list) in slots) {
+            manifest.append("slot ").append(slot).append('\n')
+            // Primero los de la partida y después las copias, como en el zip de la oficial.
+            for ((file, kind) in list.sortedBy { (f, k) -> (if (k == "game-backup") 3 else 0) + listOf("savc", "nfo", "data").indexOf(f.extension.lowercase()) }) {
+                val bytes = file.readBytes()
+                manifest.append("component ").append(file.name).append(' ').append(bytes.size).append(' ')
+                    .append(sha(bytes)).append(' ').append(kind).append('\n')
+                contents.add("data/partidas/" + file.name to bytes)
             }
         }
-        if (written == 0) error("No hay partidas que exportar.")
-        out
+        val manifestText = manifest.toString()
+        val end = sha(manifestText.toByteArray(Charsets.UTF_8))
+        val fixedTime = 315532800000L // 1980-01-01, como la oficial: el zip sale igual si las partidas no cambian
+        java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { zip ->
+            fun put(name: String, bytes: ByteArray) {
+                zip.putNextEntry(java.util.zip.ZipEntry(name).also { it.time = fixedTime })
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            put("ogmk-partidas.txt", (manifestText + "end " + end + "\n").toByteArray(Charsets.UTF_8))
+            contents.forEach { (name, bytes) -> put(name, bytes) }
+        }
+        return slots.size
     }
 
     fun importSaves(zip: File): Result<Int> = runCatching {
         val data = File(gameDir, "data")
-        if (!data.isDirectory) error("Primero instala el juego.")
+        if (!data.isDirectory) error(tr("Primero instala el juego.", "Install the game first.", "Instale o jogo primeiro."))
         njCheckZip(zip)
         var files = 0
         var saves = 0
         java.util.zip.ZipInputStream(zip.inputStream().buffered()).use { input ->
             var entry = input.nextEntry
             while (entry != null) {
-                val name = entry.name
+                // El zip de la oficial trae las rutas con «data/» delante; el nuestro antiguo, sin él.
+                val name = entry.name.removePrefix("data/")
                 val target = File(data, name)
                 val wanted = saveFolders.any { name.startsWith("$it/") }
                 val safe = target.canonicalPath.startsWith(data.canonicalPath + File.separator)
@@ -509,7 +642,7 @@ class GameRepository(private val root: File) {
                 entry = input.nextEntry
             }
         }
-        if (files == 0) error("Ese zip no trae partidas del juego.")
+        if (files == 0) error(tr("Ese zip no trae partidas del juego.", "That zip contains no game saves.", "Esse zip não contém jogos salvos do jogo."))
         saves
     }
 
@@ -521,6 +654,11 @@ class GameRepository(private val root: File) {
     /** Escribe una línea con marca de tiempo en `app.log`, para diagnóstico en todas las plataformas. */
     fun log(message: String) {
         ImportLog(logFile).line(message)
+    }
+
+    /** Hace que el log de importación también salga por otro canal (logcat en Android). */
+    fun mirrorLogTo(sink: ((String) -> Unit)?) {
+        ImportLog.mirror = sink
     }
 
     suspend fun importZip(
@@ -562,7 +700,7 @@ class GameRepository(private val root: File) {
             say("Recuperando el juego anterior desde ${previous.name}.")
             gameDir.deleteRecursively()
             if (!moveDirectory(previous, gameDir, say)) {
-                error("Había un juego anterior en ${previous.absolutePath} pero no pude restaurarlo.")
+                error(tr("Había un juego anterior en ${previous.absolutePath} pero no pude restaurarlo.", "There was a previous game at ${previous.absolutePath} but I couldn't restore it.", "Havia um jogo anterior em ${previous.absolutePath}, mas não consegui restaurá-lo."))
             }
         }
         val hadGame = gameDir.isDirectory
@@ -630,8 +768,14 @@ class GameRepository(private val root: File) {
             )
             if (free > 0 && free < required) {
                 error(
-                    "No hay espacio suficiente: el juego necesita ~${formatBytes(required)} y solo quedan " +
+                    tr(
+                        "No hay espacio suficiente: el juego necesita ~${formatBytes(required)} y solo quedan " +
                         "${formatBytes(free)} libres. Libera al menos ${formatBytes(required - free)} y reinténtalo.",
+                        "Not enough space: the game needs ~${formatBytes(required)} and only " +
+                        "${formatBytes(free)} free. Free up at least ${formatBytes(required - free)} and try again.",
+                        "Não há espaço suficiente: o jogo precisa de ~${formatBytes(required)} e restam apenas " +
+                        "${formatBytes(free)} livres. Libere pelo menos ${formatBytes(required - free)} e tente novamente.",
+                    ),
                 )
             }
 
@@ -643,7 +787,7 @@ class GameRepository(private val root: File) {
                         from.copyRecursively(File(saved, folder), overwrite = true)
                     } catch (error: Throwable) {
                         throw IOException(
-                            "No pude conservar tus partidas ($folder): " +
+                            tr("No pude conservar tus partidas ($folder): ", "I couldn't preserve your saves ($folder): ", "Não consegui preservar seus jogos salvos ($folder): ") +
                                 "${error.javaClass.simpleName}: ${error.message}",
                             error,
                         )
@@ -656,7 +800,7 @@ class GameRepository(private val root: File) {
             }
 
             if (!staging.mkdirs() && !staging.isDirectory) {
-                error("No pude crear la carpeta temporal ${staging.absolutePath}.")
+                error(tr("No pude crear la carpeta temporal ${staging.absolutePath}.", "I couldn't create the temporary folder ${staging.absolutePath}.", "Não consegui criar a pasta temporária ${staging.absolutePath}."))
             }
             var written = 0L
             var filesWritten = 0
@@ -667,7 +811,7 @@ class GameRepository(private val root: File) {
                 for (item in plan.files) {
                     val target = File(staging, item.relative)
                     if (!target.canonicalPath.startsWith(stagingBasePath)) {
-                        error("El zip trae una ruta fuera de la carpeta de instalación: ${item.relative}")
+                        error(tr("El zip trae una ruta fuera de la carpeta de instalación: ${item.relative}", "The zip contains a path outside the installation folder: ${item.relative}", "O zip contém um caminho fora da pasta de instalação: ${item.relative}"))
                     }
                     if (item.directory) {
                         if (!target.isDirectory && !target.mkdirs() && !target.isDirectory) {
@@ -692,12 +836,12 @@ class GameRepository(private val root: File) {
                                         // Corta un zip que miente sobre el tamaño antes de llenar el disco.
                                         if (item.declaredStrict && count > item.expectedSize) {
                                             throw IOException(
-                                                "«${item.relative}» produce más datos de los ${item.expectedSize} bytes declarados.",
+                                                tr("«${item.relative}» produce más datos de los ${item.expectedSize} bytes declarados.", "«${item.relative}» produces more data than the ${item.expectedSize} bytes declared.", "«${item.relative}» produz mais dados do que os ${item.expectedSize} bytes declarados."),
                                             )
                                         }
                                         if (!allSizesKnown && written + count > plan.totalBytes * 2 + 64L * 1024 * 1024) {
                                             throw IOException(
-                                                "El zip descomprime mucho más de lo esperado; se cancela por seguridad.",
+                                                tr("El zip descomprime mucho más de lo esperado; se cancela por seguridad.", "The zip decompresses to much more than expected; cancelled for safety.", "O zip descompacta muito mais do que o esperado; cancelado por segurança."),
                                             )
                                         }
                                     }
@@ -709,17 +853,17 @@ class GameRepository(private val root: File) {
                         val detail = error.message.orEmpty()
                         val friendly = when {
                             detail.contains("encrypted", true) ->
-                                "la entrada está cifrada; el zip necesita contraseña."
+                                tr("la entrada está cifrada; el zip necesita contraseña.", "the entry is encrypted; the zip needs a password.", "a entrada está criptografada; o zip precisa de senha.")
                             detail.contains("No space", true) || detail.contains("ENOSPC", true) ->
-                                "no queda espacio en el almacenamiento interno."
+                                tr("no queda espacio en el almacenamiento interno.", "there is no space left in internal storage.", "não há mais espaço no armazenamento interno.")
                             else -> "${error.javaClass.simpleName}${if (detail.isEmpty()) "" else ": $detail"}"
                         }
-                        throw IOException("Zip dañado en «${item.relative}»: $friendly", error)
+                        throw IOException(tr("Zip dañado en «${item.relative}»: $friendly", "Corrupted zip at «${item.relative}»: $friendly", "Zip corrompido em «${item.relative}»: $friendly"), error)
                     }
                     if (item.declaredStrict && count != item.expectedSize) {
                         target.delete()
                         throw IOException(
-                            "«${item.relative}» se extrajo incompleto: $count de ${item.expectedSize} bytes.",
+                            tr("«${item.relative}» se extrajo incompleto: $count de ${item.expectedSize} bytes.", "«${item.relative}» was extracted incompletely: $count of ${item.expectedSize} bytes.", "«${item.relative}» foi extraído de forma incompleta: $count de ${item.expectedSize} bytes."),
                         )
                     }
                     if (!item.declaredStrict && item.entry.size == 0L && count > 0) {
@@ -728,7 +872,7 @@ class GameRepository(private val root: File) {
                     if (item.declaredStrict && item.entry.crc >= 0 && crc.value != item.entry.crc) {
                         target.delete()
                         throw IOException(
-                            "«${item.relative}» está corrupto (CRC ${crc.value} != ${item.entry.crc}).",
+                            tr("«${item.relative}» está corrupto (CRC ${crc.value} != ${item.entry.crc}).", "«${item.relative}» is corrupt (CRC ${crc.value} != ${item.entry.crc}).", "«${item.relative}» está corrompido (CRC ${crc.value} != ${item.entry.crc})."),
                         )
                     }
                     written += count
@@ -743,47 +887,63 @@ class GameRepository(private val root: File) {
             }
 
             say(
-                "Extraídos $filesWritten archivos (${formatBytes(written)}); " +
-                    "plan ${formatBytes(plan.totalBytes)}.",
+                "Extraídos $filesWritten archivos (${formatBytes(written)}); " + "plan ${formatBytes(plan.totalBytes)}.",
             )
             if (allSizesKnown && plan.totalBytes > 0 && written != plan.totalBytes) {
                 throw IOException(
-                    "La extracción no cuadra con el plan: se escribieron ${formatBytes(written)} " +
+                    tr(
+                        "La extracción no cuadra con el plan: se escribieron ${formatBytes(written)} " +
                         "de ${formatBytes(plan.totalBytes)} previstos. El zip está incompleto o dañado.",
+                        "The extraction doesn't match the plan: ${formatBytes(written)} were written " +
+                        "of ${formatBytes(plan.totalBytes)} expected. The zip is incomplete or corrupted.",
+                        "A extração não confere com o plano: foram gravados ${formatBytes(written)} " +
+                        "de ${formatBytes(plan.totalBytes)} previstos. O zip está incompleto ou corrompido.",
+                    ),
                 )
             }
             if (filesWritten != expectedFiles) {
                 error(
-                    "La extracción quedó incompleta: $filesWritten archivos de " +
+                    tr(
+                        "La extracción quedó incompleta: $filesWritten archivos de " +
                         "$expectedFiles previstos.",
+                        "The extraction is incomplete: $filesWritten files out of " +
+                        "$expectedFiles expected.",
+                        "A extração ficou incompleta: $filesWritten arquivos de " +
+                        "$expectedFiles previstos.",
+                    ),
                 )
             }
 
             normalizeStaging(staging, say)
 
+            // Desde la 1.9.3 el lanzador oficial de Windows lleva el ejecutable de GameMaker
+            // cifrado dentro (OGMK-A3). Si es el caso, se desempaqueta aqui para que el resto
+            // del importador lo trate como un juego normal.
+            CarrierReader.unpackInto(staging, say)
+
             val exe = findExe(staging)
                 ?: throw IOException(
-                    "El zip no trae el .exe en la carpeta del juego. " +
-                        "Contenido: ${staging.list()?.take(10)?.joinToString(", ").orEmpty()}",
+                    tr("El zip no trae el .exe en la carpeta del juego. ", "The zip doesn't contain the .exe in the game folder. ", "O zip não traz o .exe na pasta do jogo. ") +
+                        tr("Contenido: ${staging.list()?.take(10)?.joinToString(", ").orEmpty()} ", "Contents: ${staging.list()?.take(10)?.joinToString(", ").orEmpty()} ", "Conteúdo: ${staging.list()?.take(10)?.joinToString(", ").orEmpty()} ") +
+                        tr("Recuerda que el paquete «Data» de Android no incluye el juego: usa el zip de PC.", "Remember that the Android \"Data\" package doesn't include the game: use the PC zip.", "Lembre-se de que o pacote «Data» do Android não inclui o jogo: use o zip de PC."),
                 )
             val data = File(staging, "data")
-            if (!data.isDirectory) error("El zip no trae la carpeta data/ junto al ejecutable (${exe.name}).")
+            if (!data.isDirectory) error(tr("El zip no trae la carpeta data/ junto al ejecutable (${exe.name}).", "The zip doesn't contain the data/ folder next to the executable (${exe.name}).", "O zip não traz a pasta data/ junto ao executável (${exe.name})."))
             val dataEntries = data.listFiles()?.size ?: 0
             if (dataEntries < 5) {
                 say("Aviso: data/ solo tiene $dataEntries entradas; puede que el zip esté incompleto.")
             }
             val extracted = countFiles(staging)
             if (extracted != filesWritten) {
-                error("Tras ordenar la carpeta hay $extracted archivos, pero se escribieron $filesWritten.")
+                error(tr("Tras ordenar la carpeta hay $extracted archivos, pero se escribieron $filesWritten.", "After organizing the folder there are $extracted files, but $filesWritten were written.", "Após organizar a pasta há $extracted arquivos, mas foram gravados $filesWritten."))
             }
             if (exe.length() == 0L) {
                 say("Aviso: el ejecutable «${exe.name}» está vacío (0 bytes); puede que el zip esté dañado.")
             }
             val dataFiles = data.walkTopDown().count { it.isFile }
-            if (dataFiles == 0) error("La carpeta data/ del zip está vacía; no parece el juego completo.")
+            if (dataFiles == 0) error(tr("La carpeta data/ del zip está vacía; no parece el juego completo.", "The zip's data/ folder is empty; it doesn't look like the complete game.", "A pasta data/ do zip está vazia; não parece ser o jogo completo."))
             say(
-                "Verificado: ${exe.name} (${formatBytes(exe.length())}) + data/ con $dataEntries entradas " +
-                    "y $dataFiles archivos, $extracted archivos en total.",
+                "Verificado: ${exe.name} (${formatBytes(exe.length())}) + data/ con $dataEntries entradas " + "y $dataFiles archivos, $extracted archivos en total.",
             )
 
             staging.listFiles().orEmpty()
@@ -793,14 +953,20 @@ class GameRepository(private val root: File) {
             if (hadGame) {
                 if (!moveDirectory(gameDir, previous, say)) {
                     error(
-                        "No pude apartar el juego anterior (${gameDir.absolutePath}). " +
+                        tr(
+                            "No pude apartar el juego anterior (${gameDir.absolutePath}). " +
                             "Si el juego está abierto, ciérralo y vuelve a intentarlo.",
+                            "Couldn't move the previous game aside (${gameDir.absolutePath}). " +
+                            "If the game is open, close it and try again.",
+                            "Não consegui separar o jogo anterior (${gameDir.absolutePath}). " +
+                            "Se o jogo estiver aberto, feche-o e tente novamente.",
+                        ),
                     )
                 }
                 movedAside = true
             }
             if (!moveDirectory(staging, gameDir, say)) {
-                error("No pude mover el juego extraído a ${gameDir.absolutePath}.")
+                error(tr("No pude mover el juego extraído a ${gameDir.absolutePath}.", "Couldn't move the extracted game to ${gameDir.absolutePath}.", "Não consegui mover o jogo extraído para ${gameDir.absolutePath}."))
             }
             installed = true
 
@@ -819,7 +985,7 @@ class GameRepository(private val root: File) {
                             keepSavesBackup = true
                             say(
                                 "ERROR: no pude restaurar las partidas de $folder " +
-                                    "(quedan en ${saved.absolutePath}): " +
+                                    tr("(quedan en ${saved.absolutePath}): ", "(they remain in ${saved.absolutePath}): ", "(continuam em ${saved.absolutePath}): ") +
                                     "${it.javaClass.simpleName}: ${it.message}",
                             )
                         }
@@ -852,8 +1018,7 @@ class GameRepository(private val root: File) {
                     } else {
                         keepSavesBackup = true
                         say(
-                            "ERROR: no pude restaurar el juego anterior; sigue en ${previous.absolutePath} " +
-                                "y tus partidas en ${saved.absolutePath}.",
+                            "ERROR: no pude restaurar el juego anterior; sigue en ${previous.absolutePath} " + "y tus partidas en ${saved.absolutePath}.",
                         )
                     }
                 } else if (gameDir.isDirectory) {
@@ -903,18 +1068,20 @@ class GameRepository(private val root: File) {
         if (charset != null) return ZipFile(file, charset)
         return try {
             ZipFile(file)
-        } catch (error: ZipException) {
+        } catch (error: Exception) {
+            if (error !is ZipException && error !is IllegalArgumentException) throw error
             if (looksEncrypted(file)) {
-                throw IOException("El zip está cifrado con contraseña; descomprímelo y vuelve a comprimirlo sin clave.", error)
+                throw IOException(tr("El zip está cifrado con contraseña; descomprímelo y vuelve a comprimirlo sin clave.", "The zip is password-protected; extract it and re-zip it without a password.", "O zip está protegido por senha; descompacte-o e compacte-o novamente sem senha."), error)
             }
             say("Cabecera no UTF-8 (${error.message}); reintento con Cp437.")
             try {
                 ZipFile(file, Charset.forName("Cp437"))
-            } catch (second: ZipException) {
+            } catch (second: Exception) {
+                if (second !is ZipException && second !is IllegalArgumentException) throw second
                 if (looksEncrypted(file)) {
-                    throw IOException("El zip está cifrado con contraseña; descomprímelo y vuelve a comprimirlo sin clave.", second)
+                    throw IOException(tr("El zip está cifrado con contraseña; descomprímelo y vuelve a comprimirlo sin clave.", "The zip is password-protected; extract it and re-zip it without a password.", "O zip está protegido por senha; descompacte-o e compacte-o novamente sem senha."), second)
                 }
-                throw IOException("No pude leer el zip: ${second.javaClass.simpleName}: ${second.message}", second)
+                throw IOException(tr("No pude leer el zip: ${second.javaClass.simpleName}: ${second.message}", "Couldn't read the zip: ${second.javaClass.simpleName}: ${second.message}", "Não consegui ler o zip: ${second.javaClass.simpleName}: ${second.message}"), second)
             }
         }
     }
@@ -945,10 +1112,10 @@ class GameRepository(private val root: File) {
     )
 
     private fun planZip(zip: File, say: (String) -> Unit): ZipPlan {
-        if (!zip.isFile) error("No encuentro el zip (${zip.absolutePath}).")
-        if (zip.length() == 0L) error("El archivo del juego está vacío.")
+        if (!zip.isFile) error(tr("No encuentro el zip (${zip.absolutePath}).", "Can't find the zip (${zip.absolutePath}).", "Não encontro o zip (${zip.absolutePath})."))
+        if (zip.length() == 0L) error(tr("El archivo del juego está vacío.", "The game file is empty.", "O arquivo do jogo está vazio."))
         val (entries, charset) = readEntries(zip) { say(it) }
-        if (entries.isEmpty()) error("El zip está vacío.")
+        if (entries.isEmpty()) error(tr("El zip está vacío.", "The zip is empty.", "O zip está vazio."))
 
         val skipped = mutableListOf<String>()
         val duplicates = mutableListOf<String>()
@@ -956,8 +1123,25 @@ class GameRepository(private val root: File) {
         val byName = LinkedHashMap<String, ZipItem>()
         var backslashes = 0
         var zeroSized = 0
-        for (entry in entries) {
-            val raw = entry.name
+        // Con ISO-8859-1 cada carácter de entry.name es un byte del nombre original: se decodifica
+        // aquí, entrada por entrada, en vez de dejar que cada versión de Android lo interprete.
+        //
+        // Las entradas con la marca UTF-8 ya vienen decodificadas, también al abrir el zip como
+        // ISO-8859-1. Para distinguirlas de los bytes en bruto se lee el directorio una segunda vez
+        // con otra página de códigos: un nombre idéntico en las dos lecturas es ASCII o UTF-8 marcado
+        // (se deja tal cual) y uno distinto son bytes sin interpretar (se decodifican a mano).
+        val reference = if (charset == Charsets.ISO_8859_1) {
+            runCatching { readZipEntries(zip, legacyNameCharset) }.getOrNull()?.takeIf { it.size == entries.size }
+        } else {
+            null
+        }
+        var legacyNames = 0
+        for ((index, entry) in entries.withIndex()) {
+            val raw = when {
+                reference == null -> entry.name
+                reference[index].name == entry.name -> entry.name
+                else -> decodeEntryName(entry.name) { legacyNames++ }
+            }
             val normalized = normalizeEntryName(raw)
             if (normalized == null) {
                 skipped += raw.take(120)
@@ -984,9 +1168,12 @@ class GameRepository(private val root: File) {
             // tampoco las distingue. Así un zip con "Data/A.txt" y "data/a.txt" no crea dos carpetas.
             if (byName.put(normalized.lowercase(Locale.ROOT), item) != null) duplicates += normalized
         }
+        if (legacyNames > 0) {
+            say("$legacyNames nombres sin marca UTF-8; se leen como ${legacyNameCharset.name()}.")
+        }
         if (backslashes > 0) say("Normalizadas $backslashes rutas con barra invertida.")
         if (zeroSized > 0) say("$zeroSized entradas no declaran tamaño; se aceptarán al leerlas.")
-        if (byName.isEmpty()) error("El zip no tiene archivos que instalar.")
+        if (byName.isEmpty()) error(tr("El zip no tiene archivos que instalar.", "The zip has no files to install.", "O zip não tem arquivos para instalar."))
 
         val files = byName.values.toList()
         val root = detectRoot(files, say)
@@ -1005,14 +1192,14 @@ class GameRepository(private val root: File) {
             }
         }
         val scoped = scopedByName.values.toList()
-        if (scoped.isEmpty()) error("El zip no tiene archivos dentro de la carpeta del juego.")
+        if (scoped.isEmpty()) error(tr("El zip no tiene archivos dentro de la carpeta del juego.", "The zip has no files inside the game folder.", "O zip não tem arquivos dentro da pasta do jogo."))
 
         val filePaths = scoped.filter { !it.directory }.map { it.relative.lowercase(Locale.ROOT) }.toSet()
         for (path in scoped.filter { !it.directory }.map { it.relative }) {
             var parent = path.substringBeforeLast('/', "")
             while (parent.isNotEmpty()) {
                 if (parent.lowercase(Locale.ROOT) in filePaths) {
-                    error("El zip mezcla un archivo y una carpeta con el mismo nombre: «$parent».")
+                    error(tr("El zip mezcla un archivo y una carpeta con el mismo nombre: «$parent».", "The zip mixes a file and a folder with the same name: «$parent».", "O zip mistura um arquivo e uma pasta com o mesmo nome: «$parent»."))
                 }
                 parent = parent.substringBeforeLast('/', "")
             }
@@ -1040,14 +1227,18 @@ class GameRepository(private val root: File) {
     }
 
     /**
-     * Lee el directorio central probando UTF-8 y luego las páginas de códigos que usan los ZIP
-     * antiguos sin la marca UTF-8. Devuelve también el charset que funcionó, para extraer con él.
+     * Lee el directorio central. Lo normal es abrirlo como ISO-8859-1, que conserva cada byte del
+     * nombre sin perder nada, y decodificar los nombres a mano (ver [decodeEntryName]). Abrirlo como
+     * UTF-8 depende de la versión de Android: unas lanzan MALFORMED[1] y otras sustituyen los bytes
+     * inválidos por U+FFFD, y entonces la entrada ya no se puede volver a localizar al extraerla.
+     * Si eso fallara, se prueban las páginas de códigos de los ZIP antiguos. Devuelve también el
+     * charset que funcionó, para extraer con él.
      */
     private fun readEntries(zip: File, say: (String) -> Unit): Pair<List<ZipEntry>, Charset?> {
         var firstError: Throwable? = null
         // Cp437 es el nombre de Java; Android solo expone algunas páginas de código (IBM437) y,
         // si no hay ninguna, ISO-8859-1 al menos conserva los bytes altos sin romper la lectura.
-        for (charsetName in listOf(null, "Cp437", "IBM437", "Cp850", "IBM850", "windows-1252", "ISO-8859-1")) {
+        for (charsetName in listOf("ISO-8859-1", null, "Cp850", "IBM850", "Cp437", "IBM437", "windows-1252")) {
             val charset = charsetName?.let { name ->
                 try {
                     Charset.forName(name)
@@ -1057,26 +1248,59 @@ class GameRepository(private val root: File) {
                 }
             } ?: if (charsetName == null) null else continue
             try {
-                val entries = if (charset == null) {
-                    ZipFile(zip).use { it.entries().toList() }
-                } else {
-                    ZipFile(zip, charset).use { it.entries().toList() }
-                }
-                if (charset != null) {
-                    say("Cabecera no UTF-8 (${firstError?.message}); nombres leídos como $charset.")
+                val entries = readZipEntries(zip, charset)
+                if (charset != null && charset != Charsets.ISO_8859_1) {
+                    say("No pude leer los nombres en bruto (${firstError?.message}); se leen como $charset.")
                 }
                 return entries to charset
             } catch (error: ZipException) {
                 if (firstError == null) firstError = error
+            } catch (error: IllegalArgumentException) {
+                // Android lanza esto (MALFORMED[1]) en vez de ZipException cuando un nombre del zip
+                // no es UTF-8 válido: es el caso de los zips hechos con una página de códigos
+                // antigua. Se trata igual: probar la siguiente codificación.
+                if (firstError == null) firstError = error
             }
         }
         if (looksEncrypted(zip)) {
-            error("El zip está cifrado con contraseña; descomprímelo y vuelve a comprimirlo sin clave.")
+            error(tr("El zip está cifrado con contraseña; descomprímelo y vuelve a comprimirlo sin clave.", "The zip is password-protected; extract it and compress it again without a password.", "O zip está protegido por senha; descompacte-o e compacte-o novamente sem senha."))
         }
         error(
-            "No pude leer el zip: ${firstError?.javaClass?.simpleName}: ${firstError?.message}. " +
+            tr(
+                "No pude leer el zip: ${firstError?.javaClass?.simpleName}: ${firstError?.message}. " +
                 "Puede estar dañado o incompleto; vuelve a descargarlo.",
+                "Couldn't read the zip: ${firstError?.javaClass?.simpleName}: ${firstError?.message}. " +
+                "It may be corrupted or incomplete; download it again.",
+                "Não consegui ler o zip: ${firstError?.javaClass?.simpleName}: ${firstError?.message}. " +
+                "Pode estar corrompido ou incompleto; baixe-o novamente.",
+            ),
         )
+    }
+
+    /** Página de códigos de los zips antiguos sin marca UTF-8 (Windows en español usa CP850). */
+    private val legacyNameCharset: Charset by lazy {
+        listOf("Cp850", "IBM850", "Cp437", "IBM437").firstNotNullOfOrNull { name ->
+            runCatching { Charset.forName(name) }.getOrNull()
+        } ?: Charsets.ISO_8859_1
+    }
+
+    /**
+     * Recupera el nombre original de una entrada leída como ISO-8859-1: si sus bytes son UTF-8
+     * válido se decodifica como UTF-8 y, si no, con la página de códigos antigua.
+     */
+    private fun decodeEntryName(latin1: String, onLegacy: () -> Unit): String {
+        if (latin1.all { it.code < 0x80 }) return latin1
+        val bytes = latin1.toByteArray(Charsets.ISO_8859_1)
+        val utf8 = runCatching {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bytes))
+                .toString()
+        }.getOrNull()
+        if (utf8 != null) return utf8
+        onLegacy()
+        return String(bytes, legacyNameCharset)
     }
 
     private fun normalizeEntryName(raw: String): String? {
@@ -1110,7 +1334,7 @@ class GameRepository(private val root: File) {
         val filePaths = files.filter { !it.directory }.map { it.relative }
         val exes = filePaths.filter { it.substringAfterLast('/').endsWith(".exe", true) }
         if (exes.isEmpty()) {
-            error("El zip no contiene ningún .exe. Archivos: ${filePaths.take(10).joinToString(", ")}")
+            error(tr("El zip no contiene ningún .exe. Archivos: ${filePaths.take(10).joinToString(", ")}", "The zip doesn't contain any .exe. Files: ${filePaths.take(10).joinToString(", ")}", "O zip não contém nenhum .exe. Arquivos: ${filePaths.take(10).joinToString(", ")}"))
         }
         val exe = exes.sortedWith(
             compareBy({ it.contains("online", ignoreCase = true) }, { it.count { c -> c == '/' } }, { it }),
@@ -1132,7 +1356,7 @@ class GameRepository(private val root: File) {
             .filter { it.substringAfterLast('/').equals("data", ignoreCase = true) }
             .sortedWith(compareBy({ it.count { c -> c == '/' } }, { it }))
         if (dataDirs.isEmpty()) {
-            error("El zip no contiene la carpeta data/. Archivos: ${filePaths.take(10).joinToString(", ")}")
+            error(tr("El zip no contiene la carpeta data/. Archivos: ${filePaths.take(10).joinToString(", ")}", "The zip doesn't contain the data/ folder. Files: ${filePaths.take(10).joinToString(", ")}", "O zip não contém a pasta data/. Arquivos: ${filePaths.take(10).joinToString(", ")}"))
         }
 
         val sameLevel = dataDirs.firstOrNull {
@@ -1364,3 +1588,5 @@ private val SKIN_TRAINERS = intArrayOf(20,1,85,192,3017,3018,70,77,109,200,107,1
 /** Sprite de caminar (sprD del .nfo) -> skin 1-361. */
 private val SPRITE_SKIN_KEYS = intArrayOf(21,24,39,42,135,158,164,170,172,175,216,219,222,225,299,326,329,337,338,341,344,351,363,366,369,374,419,422,425,428,431,448,451,455,465,477,480,483,486,489,492,495,498,501,504,507,510,513,516,519,522,525,528,531,534,538,543,546,549,568,593,596,599,605,608,611,614,617,620,621,626,629,632,638,641,644,647,657,703,706,719,723,726,795,801,811,889,902,905,915,917,918,952,955,958,961,964,967,970,973,976,979,982,990,993,996,999,1002,1007,1008,1013,1014,1052,1144,1157,1160,1166,1169,1174,1179,1182,1183,1187,1190,1195,1243,1253,1264,1267,1272,1275,1278,1327,1331,1336,1339,1342,1345,1354,1359,1368,1371,1374,1377,1380,1383,1394,1395,1400,1421,1424,1429,1433,1434,1438,1440,1443,1446,1460,1476,1479,1483,1488,1491,1494,1497,1501,1503,1506,1511,1514,1515,1523,1525,1528,1530,1531,1532,1533,1552,1555,1558,1561,1564,1568,1571,1580,1583,1586,1589,1592,1595,1597,1600,1603,1606,1609,1614,1615,1618,1621,1624,1627,1630,1633,1636,1639,1642,1645,1651,1654,1657,1660,1663,1666,1669,1672,1678,1681,1684,1687,1690,1712,1914,1938,1947,1950,1968,1971,1974,1988,2005,2051,2081,2096,2102,2106,2108,2111,2114,2117,2120,2123,2126,2129,2132,2135,2138,2141,2144,2147,2160,2163,2166,2169,2172,2175,2178,2181,2184,2187,2190,2193,2196,2199,2205,2208,2211,2212,2217,2220,2223,2226,2229,2232,2235,2238,2241,2244,2293,2465,2468,2471,2474,2488,2497,2518,2555,2558,2561,2564,2565,2570,2573,2576,2579,2582,2585,2588,2591,2594,2597,2600,2603,2606,2684,2687,2690,2696,2702,2708,2714,2717,2720,2723,2726,2729,2733,2738,2741,2744,2745,2746,2747,2748,2749,2762,2765,2768,2771,2772,2773,2774,2904,2907,2910,2914,2916,2935,3029,3125,3127,3130,3133,3136,3293,3298,3695,3699,3702,3703,3719,3723,3725,3757,3791,3792,3793,3794,3809,3826)
 private val SPRITE_SKIN_VALUES = intArrayOf(1,2,5,6,7,12,43,53,52,49,63,44,46,45,3,149,150,47,48,65,66,81,75,76,93,11,143,153,154,157,158,144,145,4,8,228,51,72,55,73,74,109,96,99,71,67,68,69,70,100,102,111,112,113,106,98,127,128,129,105,87,89,88,62,80,79,61,97,60,114,132,94,104,131,133,17,125,159,152,156,161,160,162,147,18,233,262,148,300,313,315,317,203,193,194,186,188,192,190,189,187,197,198,303,196,201,195,199,191,200,151,155,307,204,118,254,299,316,296,297,298,230,234,266,314,9,10,22,21,19,15,16,351,350,349,348,353,352,355,354,357,356,359,358,361,360,319,318,320,227,231,232,226,229,236,235,249,252,220,25,26,146,202,24,23,267,275,276,268,269,270,271,273,274,277,321,324,323,322,85,83,84,86,82,116,117,237,238,239,240,241,278,242,243,244,245,246,247,248,250,251,253,255,256,258,257,259,260,261,263,264,265,301,302,304,305,306,308,309,310,311,312,272,64,95,92,101,78,77,142,54,108,107,130,29,28,56,57,58,123,124,115,103,90,91,134,135,136,27,137,138,279,280,281,282,283,287,285,284,286,325,326,327,328,329,337,338,339,340,341,342,343,344,345,346,347,120,121,122,205,30,31,32,33,334,206,126,35,139,140,179,180,183,288,289,290,291,292,293,294,295,330,331,332,333,50,59,222,223,224,225,141,163,164,166,167,168,165,169,170,171,172,173,174,175,176,181,182,184,185,34,177,178,36,37,38,39,13,110,207,40,41,42,335,14,336,119,208,209,211,210,212,213,214,20,215,216,217,218,219,221)
+private fun readZipEntriesDefault(zip: File, charset: Charset?): List<ZipEntry> =
+    (if (charset == null) ZipFile(zip) else ZipFile(zip, charset)).use { it.entries().toList() }

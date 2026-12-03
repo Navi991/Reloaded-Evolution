@@ -16,6 +16,7 @@ import java.util.Locale
 internal class ImportLog(private val file: File) {
 
     fun line(message: String) {
+        mirror?.let { sink -> runCatching { sink(message) } }
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         val text = "$stamp [import] $message\n"
         synchronized(LOCK) {
@@ -34,10 +35,14 @@ internal class ImportLog(private val file: File) {
     }
 
     fun stackTrace(error: Throwable) {
-        line("traza:\n" + error.stackTraceToString().trimEnd())
+        line(tr("traza:\n", "trace:\n", "rastreamento:\n") + error.stackTraceToString().trimEnd())
     }
 
     companion object {
+        /** Copia cada línea a otro destino (logcat en Android) para poder diagnosticar con adb. */
+        @Volatile
+        var mirror: ((String) -> Unit)? = null
+
         private const val MAX_BYTES = 2L * 1024 * 1024
         private val LOCK = Any()
     }

@@ -50,7 +50,7 @@ private fun isWindows(): Boolean =
 
 @OptIn(ExperimentalFluentApi::class)
 fun runWindowsApplication(root: File) {
-    val appVersion = "1.0.0"
+    val appVersion = "1.1.0"
     val updateManager = com.klisee.reloaded.gmk.update.UpdateManager(
         bridge = com.klisee.reloaded.gmk.update.DesktopUpdateBridge(root, appVersion),
         settings = com.klisee.reloaded.gmk.update.FileUpdateSettings(root),
@@ -58,8 +58,8 @@ fun runWindowsApplication(root: File) {
     )
     val jvmRepo = GameRepository(root)
     val repo = JvmGameStore(jvmRepo)
-    val settings = AppSettings(root)
     val onlineEngine = JvmOnlineEngineStore(jvmRepo.gameDir)
+    val settings = AppSettings(root)
     repo.prepare()
 
     // FileKit necesita saber quién es la app y dónde guardar sus temporales; sin esto los
@@ -136,13 +136,6 @@ fun runWindowsApplication(root: File) {
                         "No se encontró el motor OpenGMK (${if (isWindows()) "gm8emulator.exe" else "gm8emulator"}).\n",
                     )
                     else -> {
-                        if (onlineEngine.load().enabled) {
-                            runCatching {
-                                val backups = SaveBackupManager(root)
-                                backups.create("pre-online")
-                                backups.prune()
-                            }.onFailure { writeLog("No se pudo respaldar las partidas: ${it.message}\n") }
-                        }
                         writeLog("Ejecutando: ${engine.absolutePath} ${exe.absolutePath}\n")
                         val detectedHz = runCatching {
                             java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
@@ -222,11 +215,11 @@ fun runWindowsApplication(root: File) {
             }.getOrDefault(60f),
             appVersion = appVersion,
             updateManager = updateManager,
+            onlineEngine = onlineEngine,
             fontFamily = fontFamily,
             colorScheme = colorScheme,
             shapes = shapes,
             logo = logo,
-            onlineEngine = onlineEngine,
             desktopUi = true,
         )
     }

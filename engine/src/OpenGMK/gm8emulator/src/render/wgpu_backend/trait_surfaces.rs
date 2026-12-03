@@ -64,6 +64,16 @@ pub(crate) fn present(r: &mut RendererImpl, window_width: u32, window_height: u3
         // Ojo: el frame vacío solo significa "no hay escena nueva". Los overlays (controles
         // táctiles y HUD) siguen teniendo que dibujarse sobre el lienzo que se conserva; si se
         // sale aquí, el menú de pausa se queda sin controles.
+        // Servidor web: se publica el lienzo ANTES de decidir si hay frame nuevo. El lienzo
+        // conserva lo último dibujado, así que aunque el motor no repinte (juego en pausa o
+        // ventana sin foco) el navegador sigue viendo la imagen correcta en vez de quedarse negro.
+        // Copiar la GPU a la CPU es caro: se limita a 20 fps, que basta para que se vea fluido
+        // en el navegador sin robar tiempo al juego.
+        if crate::web::wants_frame() {
+            let canvas = r.canvas_rgba();
+            crate::web::publish_canvas(canvas);
+        }
+
         let empty_frame = r.frame.prepared.is_empty() && r.frame.clears.is_empty();
         #[cfg(target_os = "android")]
         let overlays_pending = !UI_QUADS.with(|cell| cell.borrow().is_empty())
@@ -97,7 +107,7 @@ pub(crate) fn present(r: &mut RendererImpl, window_width: u32, window_height: u3
         {
             // Los controles táctiles que van sobre el juego necesitan saber dónde cayó la imagen.
             crate::touch_controls::set_viewport(rx, ry, rw, rh);
-            crate::game_ready::poll(crate::game::audio::sound_started() || crate::android_main::nj_tool_painted());
+            crate::game_ready::poll(crate::game_ready::is_ready_to_show() || crate::android_main::nj_tool_painted());
         }
 
         let surface_texture = match r.surface.get_current_texture() {
@@ -338,8 +348,9 @@ pub(crate) fn draw_stored(r: &mut RendererImpl, target_x: i32, target_y: i32, wi
 }
 
 pub(crate) fn stored_size(r: &RendererImpl) -> (u32, u32) {
-    let _ = r;
-    STORED.with(|cell| cell.borrow().as_ref().map(|s| (s.width, s.height)).unwrap_or((0, 0)))
+    // Sin un fotograma guardado vale el framebuffer actual, igual que en OpenGL. Devolver (0, 0)
+    // dejaba sin pintar todo lo que se dibuja a ese tamaño, como la ventana de `show_info` (Ayuda).
+    STORED.with(|cell| cell.borrow().as_ref().map(|s| (s.width, s.height)).unwrap_or(r.fb_size))
 }
 
 pub(crate) fn dump_sprite_part(r: &RendererImpl, texture: AtlasRef, part_x: i32, part_y: i32, part_w: i32, part_h: i32) -> Box<[u8]> {

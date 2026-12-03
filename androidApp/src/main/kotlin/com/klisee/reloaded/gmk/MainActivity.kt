@@ -42,19 +42,41 @@ class MainActivity : ComponentActivity() {
         return names
     }
 
+    // El mando pasa primero por PadInput: dibuja el mando en Controles y traduce A/B para la interfaz.
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        PadInput.dispatchKey(event) { super.dispatchKeyEvent(it) }
+
+    override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean {
+        PadInput.dispatchMotion(event)
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun onDestroy() {
+        GameRepository(filesDir).log("MainActivity destruida (por cambio de configuración=$isChangingConfigurations, terminando=$isFinishing)")
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching {
             val wifi = applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as android.net.wifi.WifiManager
             njMulticastLock = wifi.createMulticastLock("navilan").apply { setReferenceCounted(false); acquire() }
         }
+        // Los shaders incluidos se dejan en la carpeta del juego al abrir la app, para que los que
+        // llegan con una actualización aparezcan en Ajustes sin tener que abrir el juego antes.
+        Thread { runCatching { if (java.io.File(filesDir, "game").isDirectory) EngineConfig.installBuiltInShaders(filesDir, assets) } }.start()
         LegacyMigration.migrate(this, filesDir)
+        // El log de importación también va a logcat: sin esto los problemas de selección de archivos
+        // solo se podían ver abriendo la pantalla de logs de la propia app.
+        val boot = GameRepository(filesDir)
+        boot.mirrorLogTo { line -> android.util.Log.i("ReloadedImport", line) }
+        boot.log("MainActivity creada (recreada=${savedInstanceState != null}, pid=${android.os.Process.myPid()})")
         enableEdgeToEdge()
         setContent {
             val gameRepository = remember { GameRepository(filesDir) }
             val repo = remember { JvmGameStore(gameRepository) }
-            val settings = remember { AppSettings(filesDir) }
             val onlineEngine = remember { JvmOnlineEngineStore(gameRepository.gameDir) }
+            val settings = remember { AppSettings(filesDir) }
             val appVersion = remember {
                 runCatching { packageManager.getPackageInfo(packageName, 0).versionName }
                     .getOrNull().orEmpty().ifEmpty { "0.5.0-dev" }
@@ -100,7 +122,7 @@ class MainActivity : ComponentActivity() {
                             val target = File(cacheDir, "sprite.png")
                             contentResolver.openInputStream(uri)?.use { input ->
                                 target.outputStream().use { output -> input.copyTo(output) }
-                            } ?: error("No pude abrir la imagen.")
+                            } ?: error(tr("No pude abrir la imagen.", "Couldn't open the image.", "Não consegui abrir a imagem."))
                             target
                         }.getOrNull()
                     }
@@ -110,6 +132,9 @@ class MainActivity : ComponentActivity() {
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 val callback = pending
                 pending = null
+                // Si el callback es nulo, el resultado llegó a una actividad nueva y la importación
+                // no arrancará: es lo que se ve como «elegí el zip y no pasó nada».
+                gameRepository.log("Selector: resultado recibido (archivo=${uri != null}, callback=${callback != null})")
                 if (uri == null) {
                     callback?.invoke(null)
                     return@rememberLauncherForActivityResult
@@ -125,7 +150,7 @@ class MainActivity : ComponentActivity() {
                         runCatching {
                             android.widget.Toast.makeText(
                                 applicationContext,
-                                error.message ?: "No pude preparar el zip para importar.",
+                                error.message ?: tr("No pude preparar el zip para importar.", "Couldn't prepare the zip for import.", "Não consegui preparar o zip para importação."),
                                 android.widget.Toast.LENGTH_LONG,
                             ).show()
                         }
@@ -140,7 +165,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 if (!network) requestNetwork.launch(Manifest.permission.INTERNET)
                 repo.prepare()
-                EngineConfig.copyAssets(filesDir, assets)
+                EngineConfig.copyAssets(filesDir, assets, settings.touchAppearance.design == TouchDesign.TRANSPARENT)
             }
             val fontFamily = FontFamily(
                 Font(R.font.google_sans_flex, FontWeight.Normal),
@@ -154,6 +179,7 @@ class MainActivity : ComponentActivity() {
                 fontFamily = fontFamily,
                 onPickZip = { callback ->
                     pending = callback
+                    gameRepository.log("Selector: abriendo el selector de archivos")
                     // Algunos gestores de archivos anuncian el zip con MIME propio; con varios
                     // tipos el selector deja elegirlo en más dispositivos.
                     picker.launch(
@@ -181,14 +207,9 @@ class MainActivity : ComponentActivity() {
                         connectedPads().isNotEmpty(),
                         runCatching { windowManager.defaultDisplay.refreshRate }.getOrDefault(60f),
                     )
-                    EngineConfig.copyAssets(filesDir, assets)
-                    if (onlineEngine.load().enabled) {
-                        runCatching {
-                            val backups = SaveBackupManager(filesDir)
-                            backups.create("pre-online")
-                            backups.prune()
-                        }
-                    }
+                    gameRepository.log("Controles táctiles: diseño ${settings.touchAppearance.design.id}, controles ${settings.touchAppearance.controls.id}")
+                    // Después de write: copyAssets repone los sprites originales y luego aplica el diseño elegido.
+                    EngineConfig.copyAssets(filesDir, assets, settings.touchAppearance.design == TouchDesign.TRANSPARENT)
                     startActivity(android.content.Intent(this, GameActivity::class.java))
                 },
                 onOpenUrl = { url ->
@@ -199,7 +220,7 @@ class MainActivity : ComponentActivity() {
                         startActivity(
                             Intent.createChooser(
                                 Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text),
-                                "Compartir logs",
+                                tr("Compartir logs", "Share logs", "Compartilhar logs"),
                             ),
                         )
                     }
@@ -211,8 +232,8 @@ class MainActivity : ComponentActivity() {
                 refreshRate = runCatching { windowManager.defaultDisplay.refreshRate }.getOrDefault(60f),
                 appVersion = appVersion,
                 logo = painterResource(R.drawable.reloaded_logo),
-                onlineEngine = onlineEngine,
                 updateManager = updateManager,
+                onlineEngine = onlineEngine,
             )
         }
     }

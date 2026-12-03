@@ -107,7 +107,6 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
@@ -155,7 +154,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-private enum class Pushed { About, Saves, Mods, Online, Touch, TouchEditor, TouchAppearance, TouchAssets, Fps, Controls, Updates }
+private enum class Pushed { About, Saves, Mods, Shaders, Online, Touch, TouchEditor, TouchAppearance, TouchAssets, Fps, Language, Appearance, Graphics, Licenses, Controls, Updates }
 
 @Composable
 fun App(
@@ -178,10 +177,16 @@ fun App(
     shapes: Shapes? = null,
     desktopUi: Boolean = false,
     logo: Painter? = null,
-    onlineEngine: OnlineEngineStore? = null,
     updateManager: com.klisee.reloaded.gmk.update.UpdateManager? = null,
+    /** Reloaded Evolution: ajustes de Navilan LAN / Online (Klisee lo quitó en la 1.1.0). */
+    onlineEngine: OnlineEngineStore? = null,
     onDarkModeChanged: ((String) -> Unit)? = null,
 ) {
+    // El idioma de la interfaz sale del ajuste guardado desde el primer fotograma.
+    remember(settings) { UiLanguage.set(settings.language) }
+    // Los textos que leen LocalLauncherStrings siguen el idioma elegido en toda la app.
+    CompositionLocalProvider(LocalLauncherStrings provides launcherStrings(UiLanguage.code)) {
+
     var theme by remember { mutableStateOf(settings.theme) }
     var darkMode by remember { mutableStateOf(settings.darkMode) }
     val backdrop = rememberReloadedBackdrop()
@@ -199,11 +204,28 @@ fun App(
         if (theme == "liquid") {
             BackdropSource(backdrop) { LiquidGlassBackground() }
         }
+        if (theme == "pixel") {
+            PixelBackground()
+        }
         BoxWithConstraints {
         val wide = maxWidth >= 900.dp
         var onboarded by remember { mutableStateOf(settings.onboardingDone) }
         var tab by remember { mutableStateOf(AppTab.Home) }
         var pushed by remember { mutableStateOf<Pushed?>(null) }
+        // Atrás (gesto o botón) vuelve a la pantalla anterior en lugar de cerrar la app. Las
+        // pantallas de edición registran su propio manejador, que tiene prioridad sobre este.
+        PlatformBackHandler(enabled = onboarded && (pushed != null || tab != AppTab.Home)) {
+            if (pushed != null) {
+                pushed = when (pushed) {
+                    Pushed.TouchEditor, Pushed.TouchAppearance, Pushed.TouchAssets -> Pushed.Touch
+                Pushed.Fps -> Pushed.Graphics
+                    Pushed.Licenses -> Pushed.About
+                    else -> null
+                }
+            } else {
+                tab = AppTab.Home
+            }
+        }
         var revision by remember { mutableStateOf(0) }
         var launching by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
@@ -292,7 +314,8 @@ fun App(
         val current = pushed
         if (current != null) {
             when (current) {
-                Pushed.About -> AboutScreen(appVersion = appVersion, logo = logo, onOpenUrl = onOpenUrl, onBack = { pushed = null })
+                Pushed.About -> AboutScreen(appVersion = appVersion, logo = logo, onOpenUrl = onOpenUrl, onLicenses = { pushed = Pushed.Licenses }, onBack = { pushed = null })
+                Pushed.Licenses -> LicensesScreen(onBack = { pushed = Pushed.About })
                 Pushed.Saves -> SavesScreen(
                     repo = repo,
                     onPickZip = onPickZip,
@@ -300,10 +323,17 @@ fun App(
                     onBack = { pushed = null },
                     desktopUi = desktopUi,
                 )
-                Pushed.Mods -> ModsScreen(
+                Pushed.Mods -> EvolutionModsScreen(
                     repo = repo,
                     onPickZip = onPickZip,
+                    onSaveFile = onSaveFile,
+                    onShaders = { pushed = Pushed.Shaders },
                     onBack = { pushed = null },
+                )
+                Pushed.Shaders -> ModsScreen(
+                    repo = repo,
+                    settings = settings,
+                    onBack = { pushed = Pushed.Mods },
                 )
                 Pushed.Online -> OnlineScreen(engine = onlineEngine, repo = repo, onLaunch = onLaunch, onBack = { pushed = null })
                 Pushed.Touch -> TouchScreen(
@@ -312,6 +342,7 @@ fun App(
                     onAppearance = { pushed = Pushed.TouchAppearance },
                     onAssets = { pushed = Pushed.TouchAssets },
                     onBack = { pushed = null },
+                    desktop = desktopUi,
                 )
                 Pushed.TouchEditor -> TouchEditorScreen(settings = settings, onBack = { pushed = Pushed.Touch })
                 Pushed.TouchAppearance -> TouchAppearanceScreen(settings = settings, onBack = { pushed = Pushed.Touch })
@@ -321,7 +352,31 @@ fun App(
                     onPickZip = onPickZip,
                     onBack = { pushed = Pushed.Touch },
                 )
-                Pushed.Fps -> FpsScreen(settings = settings, refreshRate = refreshRate, onBack = { pushed = null })
+                Pushed.Fps -> FpsScreen(settings = settings, refreshRate = refreshRate, onBack = { pushed = Pushed.Graphics })
+                Pushed.Language -> LanguageScreen(repo = repo, settings = settings, onBack = { pushed = null })
+                Pushed.Appearance -> AppearanceScreen(
+                    theme = theme,
+                    onThemeChange = {
+                        settings.theme = it
+                        theme = it
+                        revision++
+                    },
+                    darkMode = darkMode,
+                    onDarkModeChange = {
+                        settings.darkMode = it
+                        darkMode = it
+                        onDarkModeChanged?.invoke(it)
+                        revision++
+                    },
+                    desktop = desktopUi,
+                    onBack = { pushed = null },
+                )
+                Pushed.Graphics -> GraphicsScreen(
+                    settings = settings,
+                    desktop = desktopUi,
+                    onFps = { pushed = Pushed.Fps },
+                    onBack = { pushed = null },
+                )
                 Pushed.Controls -> ControlsScreen(settings = settings, pads = connectedPads, onBack = { pushed = null })
                 Pushed.Updates -> if (updateManager != null) {
                     com.klisee.reloaded.gmk.update.UpdatesScreen(
@@ -338,7 +393,7 @@ fun App(
             when (target) {
                 AppTab.Home -> HomeScreen(
                     repo = repo,
-                    onlineEngine = onlineEngine,
+                    language = settings.language,
                     revision = revision,
                     launching = launching,
                     wide = wide,
@@ -350,11 +405,12 @@ fun App(
                     },
                     onLogs = { goTo(AppTab.Logs) },
                     onSettings = { goTo(AppTab.Settings) },
-                    onOnline = { pushed = Pushed.Online },
                     onOpenUrl = onOpenUrl,
                     networkGranted = networkGranted,
                     onRequestNetwork = onRequestNetwork,
                     logo = logo,
+                    onlineEngine = onlineEngine,
+                    onOnline = { pushed = Pushed.Online },
                 )
                 AppTab.Saves -> SavesScreen(
                     repo = repo,
@@ -363,9 +419,11 @@ fun App(
                     onBack = null,
                     desktopUi = desktopUi,
                 )
-                AppTab.Mods -> ModsScreen(
+                AppTab.Mods -> EvolutionModsScreen(
                     repo = repo,
                     onPickZip = onPickZip,
+                    onSaveFile = onSaveFile,
+                    onShaders = { pushed = Pushed.Shaders },
                     onBack = null,
                 )
                 AppTab.Logs -> LogsScreen(
@@ -386,6 +444,9 @@ fun App(
                     onTouch = { pushed = Pushed.Touch },
                     onControls = { pushed = Pushed.Controls },
                     onFps = { pushed = Pushed.Fps },
+                    onLanguage = { pushed = Pushed.Language },
+                    onAppearance = { pushed = Pushed.Appearance },
+                    onGraphics = { pushed = Pushed.Graphics },
                     onUpdates = if (updateManager != null) ({ pushed = Pushed.Updates }) else null,
                     appVersion = appVersion,
                     theme = theme,
@@ -470,6 +531,7 @@ fun App(
         }
         }
     }
+    }
 }
 
 /**
@@ -494,13 +556,15 @@ private fun Onboarding(
     var step by remember { mutableStateOf(0) }
     var language by remember { mutableStateOf(settings.language) }
     var showLanguage by remember { mutableStateOf(false) }
+    var keepScreenOn by remember { mutableStateOf(settings.keepScreenOn) }
     var darkTheme by remember(theme) { mutableStateOf(theme != "light") }
     var post by remember { mutableStateOf<BlogPost?>(null) }
     var status by remember { mutableStateOf(repo.status()) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0) }
     var log by remember { mutableStateOf(emptyList<String>()) }
-    var keepScreenOn by remember { mutableStateOf(settings.keepScreenOn) }
+    var touchControls by remember { mutableStateOf(settings.touchAppearance.controls) }
+    var touchDesign by remember { mutableStateOf(settings.touchAppearance.design) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { post = latestBlogPost().getOrNull() }
 
@@ -514,7 +578,7 @@ private fun Onboarding(
                 val result = repo.importZip(file, onProgress = { progress = it }, onLog = { log = (log + it).takeLast(8) })
                 busy = false
                 status = repo.status()
-                if (result.isFailure) log = log + (result.exceptionOrNull()?.message ?: "No pude importar.")
+                if (result.isFailure) log = log + (result.exceptionOrNull()?.message ?: tr("No pude importar.", "I couldn't import.", "Não consegui importar."))
             }
         }
     }
@@ -554,7 +618,7 @@ private fun Onboarding(
                 AlertDialog(
                     onDismissRequest = { showLanguage = false },
                     title = { Text(launcherStrings(language).languageTitle) },
-                    text = { LanguageOptions(language) { mode -> language = mode; settings.language = mode; showLanguage = false } },
+                    text = { LanguageOptions(language) { mode -> language = mode; settings.language = mode; UiLanguage.set(mode); showLanguage = false } },
                     confirmButton = { TextButton(onClick = { showLanguage = false }) { Text(launcherStrings(language).close) } },
                 )
             }
@@ -580,17 +644,18 @@ private fun Onboarding(
                         "auto" to (t.languageAuto to t.languageAutoSubtitle),
                         "es" to (t.languageSpanish to t.languageSpanishSubtitle),
                         "en" to (t.languageEnglish to t.languageEnglishSubtitle),
+                        "pt" to (t.languagePortuguese to t.languagePortugueseSubtitle),
                     ).forEachIndexed { index, (mode, titles) ->
                         ChoiceRow(
                             icon = Icons.Filled.Language,
                             title = titles.first,
                             subtitle = titles.second,
                             selected = language == mode,
-                            items = 3,
+                            items = 4,
                             index = index,
                         ) {
                             language = mode
-                            settings.language = mode
+                            settings.language = mode; UiLanguage.set(mode)
                             showLanguage = false
                         }
                     }
@@ -648,8 +713,17 @@ private fun Onboarding(
                             onImport = ::import,
                         )
                         else -> OnboardingPreferences(
-                            keepScreenOn = keepScreenOn,
-                            onChange = { keepScreenOn = it },
+                            controls = touchControls,
+                            design = touchDesign,
+                            onDesign = { chosen ->
+                                touchDesign = chosen
+                                settings.touchAppearance = settings.touchAppearance.copy(design = chosen)
+                            },
+                            onControls = { chosen ->
+                                touchControls = chosen
+                                // Se guarda al elegir: así no se pierde aunque se cierre la app antes de terminar.
+                                settings.touchAppearance = settings.touchAppearance.copy(controls = chosen)
+                            },
                         )
                     }
                     Spacer(Modifier.height(16.dp))
@@ -664,10 +738,7 @@ private fun Onboarding(
                     when (step) {
                         0 -> step = 1
                         1 -> step = 2
-                        else -> {
-                            settings.keepScreenOn = keepScreenOn
-                            onFinish()
-                        }
+                        else -> onFinish()
                     }
                 },
             )
@@ -684,6 +755,7 @@ private fun LanguageOptions(selected: String, onPick: (String) -> Unit) {
             "auto" to (t.languageAuto to t.languageAutoSubtitle),
             "es" to (t.languageSpanish to t.languageSpanishSubtitle),
             "en" to (t.languageEnglish to t.languageEnglishSubtitle),
+            "pt" to (t.languagePortuguese to t.languagePortugueseSubtitle),
         ).forEachIndexed { index, (mode, titles) ->
             ChoiceRow(
                 icon = Icons.Filled.Language,
@@ -768,6 +840,7 @@ private fun DesktopOnboarding(
                             when (language) {
                                 "es" -> "Español"
                                 "en" -> "English"
+                                "pt" -> "Português"
                                 else -> t.language
                             },
                             style = MaterialTheme.typography.labelMedium,
@@ -823,9 +896,9 @@ private fun DesktopOnboarding(
                     )
                     Spacer(Modifier.height(28.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        DesktopFeatureChip(Icons.Filled.Memory, "Motor nativo en Rust")
-                        DesktopFeatureChip(Icons.Filled.Speed, "Más de 30 FPS")
-                        DesktopFeatureChip(Icons.Filled.Save, "Partidas portables")
+                        DesktopFeatureChip(Icons.Filled.Memory, tr("Motor nativo en Rust", "Native Rust engine", "Motor nativo em Rust"))
+                        DesktopFeatureChip(Icons.Filled.Speed, tr("Más de 30 FPS", "Over 30 FPS", "Mais de 30 FPS"))
+                        DesktopFeatureChip(Icons.Filled.Save, tr("Partidas portables", "Portable saves", "Jogos salvos portáteis"))
                     }
                 }
 
@@ -841,13 +914,13 @@ private fun DesktopOnboarding(
                     ) {
                         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Text(
-                                "Primeros pasos",
+                                tr("Primeros pasos", "Getting started", "Primeiros passos"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = scheme.primary,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                if (installed != null) "Todo listo para jugar" else t.installTitle,
+                                if (installed != null) tr("Todo listo para jugar", "All set to play", "Tudo pronto para jogar") else t.installTitle,
                                 style = MaterialTheme.typography.headlineSmall.copy(
                                     fontFamily = display,
                                     fontWeight = FontWeight.Black,
@@ -926,6 +999,23 @@ private fun DesktopOnboarding(
                                 Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(if (busy) t.importing else t.importZip)
+                            }
+
+                            // Antes de abrir el selector. El paquete "Data" de Android no trae el
+                            // ejecutable, y desde la 1.9.3 el zip de PC lo lleva cifrado dentro.
+                            Row(verticalAlignment = Alignment.Top) {
+                                Icon(
+                                    Icons.Filled.Info,
+                                    contentDescription = null,
+                                    tint = scheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp).padding(top = 1.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    t.importZipNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
                             }
 
                             HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.6f))
@@ -1068,6 +1158,7 @@ private fun OnboardingTopBar(
                         when (language) {
                             "es" -> "Español"
                             "en" -> "English"
+                            "pt" -> "Português"
                             else -> t.language
                         },
                         style = MaterialTheme.typography.labelMedium,
@@ -1327,11 +1418,47 @@ private fun OnboardingInstall(
             Spacer(Modifier.width(9.dp))
             Text(if (busy) t.importing else t.importZip)
         }
+
+        // Antes de abrir el selector: qué zip hay que elegir. El paquete "Data" de Android no
+        // trae el ejecutable, y desde la 1.9.3 el de PC lo lleva cifrado dentro.
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = scheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, scheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = scheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        t.importZipNoteTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    t.importZipNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun OnboardingPreferences(keepScreenOn: Boolean, onChange: (Boolean) -> Unit) {
+private fun OnboardingPreferences(
+    controls: TouchControls,
+    onControls: (TouchControls) -> Unit,
+    design: TouchDesign,
+    onDesign: (TouchDesign) -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     val display = reloadedDisplayFont()
     val t = LocalLauncherStrings.current
@@ -1354,39 +1481,12 @@ private fun OnboardingPreferences(keepScreenOn: Boolean, onChange: (Boolean) -> 
             ),
             color = scheme.onSurface,
         )
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = scheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, scheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(shape = RoundedCornerShape(12.dp), color = scheme.surfaceContainerHighest, modifier = Modifier.size(40.dp)) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.LightMode, contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
-                    }
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(t.keepScreenOn, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        t.keepScreenOnSubtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurface,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = keepScreenOn, onCheckedChange = onChange)
-            }
-        }
         Text(
             t.touchControlsNote,
             style = MaterialTheme.typography.bodyMedium,
             color = scheme.onSurface,
         )
+        ControlsChoiceCards(selected = controls, onSelect = onControls, design = design, onDesign = onDesign)
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = scheme.surfaceContainerLow,
@@ -1444,34 +1544,6 @@ private fun OnboardingFooter(
     }
 }
 
-@Composable
-private fun OnlineStatusPill(enabled: Boolean) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = if (enabled) scheme.primary.copy(alpha = 0.22f) else scheme.onSurface.copy(alpha = 0.10f),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(if (enabled) scheme.primary else scheme.onSurfaceVariant),
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                if (enabled) "Activado" else "Desactivado",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (enabled) scheme.primary else scheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HomeScreen(
@@ -1484,17 +1556,20 @@ private fun HomeScreen(
     onLaunch: () -> Unit,
     onLogs: () -> Unit,
     onSettings: () -> Unit,
-    onOnline: () -> Unit,
     onOpenUrl: (String) -> Unit,
     networkGranted: Boolean,
     onRequestNetwork: () -> Unit,
     logo: Painter? = null,
-    onlineEngine: OnlineEngineStore? = null,
+    /** Idioma elegido en los ajustes: de él salen los textos de los avisos del inicio. */
+    language: String = "auto",
     updateManager: com.klisee.reloaded.gmk.update.UpdateManager? = null,
+    onlineEngine: OnlineEngineStore? = null,
+    onOnline: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val liquid = LocalLiquidGlass.current
+    val strings = launcherStrings(language)
     val onlineEnabled = remember(revision, onlineEngine) {
         onlineEngine?.load()?.enabled == true
     }
@@ -1522,7 +1597,16 @@ private fun HomeScreen(
         loadingPost = false
     }
 
+    // Aviso previo: el paquete "Data" de Android no trae el ejecutable y desde la 1.9.3 el zip
+    // de PC lo lleva cifrado dentro, asi que conviene decir cual hay que elegir antes de abrir
+    // el selector, no despues con un error.
+    var showImportNote by remember { mutableStateOf(false) }
+
     fun importGame() {
+        showImportNote = true
+    }
+
+    fun pickZipNow() {
         onPickZip { file ->
             if (file == null) return@onPickZip
             val hadGame = status is GameStatus.Ready
@@ -1540,8 +1624,8 @@ private fun HomeScreen(
                 status = repo.status()
                 snackbar.showSnackbar(
                     result.fold(
-                        { if (hadGame) "Juego actualizado. Tus partidas se conservaron." else "Juego instalado." },
-                        { it.message ?: "No pude importar el juego." },
+                        { if (hadGame) tr("Juego actualizado. Tus partidas se conservaron.", "Game updated. Your saves were kept.", "Jogo atualizado. Seus jogos salvos foram mantidos.") else tr("Juego instalado.", "Game installed.", "Jogo instalado.") },
+                        { it.message ?: tr("No pude importar el juego.", "I couldn't import the game.", "Não consegui importar o jogo.") },
                     ),
                 )
             }
@@ -1551,6 +1635,9 @@ private fun HomeScreen(
     val installed = status as? GameStatus.Ready
     val downloadUrl = BLOG_DOWNLOAD_URL
     val postVersion = post?.version
+    // Mientras la versión instalada sea anterior a la 1.9.3: aviso arriba y «Importar y Actualizar».
+    val outdated = GameVersions.isOutdated(installed?.version)
+    val importLabel = if (outdated) strings.importAndUpdate else strings.importShort
 
     val news: @Composable () -> Unit = {
         if (liquid) {
@@ -1570,18 +1657,18 @@ private fun HomeScreen(
                 loadingPost -> NewsPlaceholder()
                 post != null -> NewsFeed(post!!, onOpenUrl)
                 !networkGranted -> NoticeCard(
-                    text = "La app necesita permiso de red para leer las novedades del blog y descargar el juego.",
-                    action = "Conceder permiso",
+                    text = tr("La app necesita permiso de red para leer las novedades del blog y descargar el juego.", "The app needs network permission to read the blog news and download the game.", "O app precisa de permissão de rede para ler as novidades do blog e baixar o jogo."),
+                    action = tr("Conceder permiso", "Grant permission", "Conceder permissão"),
                     onAction = onRequestNetwork,
                 )
                 blogError != null -> NoticeCard(
-                    text = "No pude leer el blog: $blogError",
-                    action = "Reintentar",
+                    text = tr("No pude leer el blog: $blogError", "I couldn't read the blog: $blogError", "Não consegui ler o blog: $blogError"),
+                    action = tr("Reintentar", "Retry", "Tentar novamente"),
                     onAction = { blogAttempt++ },
                 )
                 else -> NoticeCard(
-                    text = "El blog no devolvió ninguna entrada.",
-                    action = "Reintentar",
+                    text = tr("El blog no devolvió ninguna entrada.", "The blog returned no entries.", "O blog não retornou nenhuma entrada."),
+                    action = tr("Reintentar", "Retry", "Tentar novamente"),
                     onAction = { blogAttempt++ },
                 )
             }
@@ -1590,18 +1677,18 @@ private fun HomeScreen(
                 loadingPost -> NewsPlaceholder()
                 post != null -> MaterialNewsFeed(post!!, onOpenUrl)
                 !networkGranted -> NoticeCard(
-                    text = "La app necesita permiso de red para leer las novedades del blog y descargar el juego.",
-                    action = "Conceder permiso",
+                    text = tr("La app necesita permiso de red para leer las novedades del blog y descargar el juego.", "The app needs network permission to read the blog news and download the game.", "O app precisa de permissão de rede para ler as novidades do blog e baixar o jogo."),
+                    action = tr("Conceder permiso", "Grant permission", "Conceder permissão"),
                     onAction = onRequestNetwork,
                 )
                 blogError != null -> NoticeCard(
-                    text = "No pude leer el blog: $blogError",
-                    action = "Reintentar",
+                    text = tr("No pude leer el blog: $blogError", "I couldn't read the blog: $blogError", "Não consegui ler o blog: $blogError"),
+                    action = tr("Reintentar", "Retry", "Tentar novamente"),
                     onAction = { blogAttempt++ },
                 )
                 else -> NoticeCard(
-                    text = "El blog no devolvió ninguna entrada.",
-                    action = "Reintentar",
+                    text = tr("El blog no devolvió ninguna entrada.", "The blog returned no posts.", "O blog não retornou nenhuma publicação."),
+                    action = tr("Reintentar", "Retry", "Tentar novamente"),
                     onAction = { blogAttempt++ },
                 )
             }
@@ -1648,7 +1735,7 @@ private fun HomeScreen(
                         }
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            if (launching) "Cargando..." else "Jugar",
+                            if (launching) tr("Cargando...", "Loading...", "Carregando...") else tr("Jugar", "Play", "Jogar"),
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
@@ -1668,7 +1755,7 @@ private fun HomeScreen(
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(26.dp))
                 }
                 Spacer(Modifier.width(10.dp))
-                Text(if (launching) "Cargando..." else "Jugar", style = MaterialTheme.typography.titleLarge)
+                Text(if (launching) tr("Cargando...", "Loading...", "Carregando...") else tr("Jugar", "Play", "Jogar"), style = MaterialTheme.typography.titleLarge)
             }
         }
     }
@@ -1708,7 +1795,7 @@ private fun HomeScreen(
                             )
                             Spacer(Modifier.width(7.dp))
                             Text(
-                                if (postVersion != null) "Descargar $postVersion" else "Descargar",
+                                if (postVersion != null) tr("Descargar $postVersion", "Download $postVersion", "Baixar $postVersion") else tr("Descargar", "Download", "Baixar"),
                                 color = MaterialTheme.colorScheme.primary,
                             )
                         }
@@ -1740,7 +1827,7 @@ private fun HomeScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                             Spacer(Modifier.width(7.dp))
-                            Text("Importar", color = MaterialTheme.colorScheme.primary)
+                            Text(importLabel, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -1754,7 +1841,7 @@ private fun HomeScreen(
                 ) {
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(19.dp))
                     Spacer(Modifier.width(7.dp))
-                    Text(if (postVersion != null) "Descargar $postVersion" else "Descargar")
+                    Text(if (postVersion != null) tr("Descargar $postVersion", "Download $postVersion", "Baixar $postVersion") else tr("Descargar", "Download", "Baixar"))
                 }
                 TextButton(
                     onClick = ::importGame,
@@ -1763,7 +1850,7 @@ private fun HomeScreen(
                 ) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(19.dp))
                     Spacer(Modifier.width(7.dp))
-                    Text("Importar")
+                    Text(importLabel)
                 }
             }
         }
@@ -1781,16 +1868,16 @@ private fun HomeScreen(
                 verticalAlignment = Alignment.Bottom,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Inicio", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text(tr("Inicio", "Home", "Início"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "Novedades y estado de tu instalación",
+                        tr("Novedades y estado de tu instalación", "News and the status of your installation", "Novidades e o estado da sua instalação"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     PcHeaderAction(Icons.Filled.Article, "Logs", onLogs)
-                    PcHeaderAction(Icons.Filled.Settings, "Ajustes", onSettings)
+                    PcHeaderAction(Icons.Filled.Settings, tr("Ajustes", "Settings", "Configurações"), onSettings)
                 }
             }
             Spacer(Modifier.height(20.dp))
@@ -1806,6 +1893,12 @@ private fun HomeScreen(
                     )
                 }
                 Column(Modifier.width(380.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (outdated) {
+                        UpdateGameBanner(
+                            strings = strings,
+                            onDownload = { downloadUrl?.let(onOpenUrl) },
+                        )
+                    }
                     DesktopHeroCard(
                         installed = installed,
                         launching = launching,
@@ -1815,8 +1908,8 @@ private fun HomeScreen(
                         onLaunch = onLaunch,
                         onDownload = { downloadUrl?.let(onOpenUrl) },
                         onImport = ::importGame,
-                        onOnline = onOnline,
-                        onlineEnabled = onlineEnabled,
+                        importLabel = importLabel,
+                        strings = strings,
                         onOpenUrl = onOpenUrl,
                     )
                 }
@@ -1840,7 +1933,7 @@ private fun HomeScreen(
                                 modifier = Modifier.padding(end = 6.dp),
                             ) {
                                 CircleIconButton(Icons.Filled.Article, "Logs", onLogs)
-                                CircleIconButton(Icons.Filled.Settings, "Ajustes", onSettings)
+                                CircleIconButton(Icons.Filled.Settings, tr("Ajustes", "Settings", "Configurações"), onSettings)
                             }
                         }
                     },
@@ -1880,17 +1973,27 @@ private fun HomeScreen(
                                 .padding(28.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
+                            if (outdated) {
+                                UpdateGameBanner(
+                                    strings = strings,
+                                    onDownload = { downloadUrl?.let(onOpenUrl) },
+                                )
+                            }
                             DiscordCommunityButton(onClick = { onOpenUrl(DISCORD_INVITE_URL) })
-                            Text("Tu partida", style = MaterialTheme.typography.headlineSmall)
+                            Text(tr("Tu partida", "Your game", "Seu jogo"), style = MaterialTheme.typography.headlineSmall)
                             if (installed == null) {
                                 Text(
-                                    "Todavía no hay una copia del juego instalada.",
+                                    tr("Todavía no hay una copia del juego instalada.", "There is no installed copy of the game yet.", "Ainda não há uma cópia do jogo instalada."),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             } else {
                                 Text(installed.exe, style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "Versión ${installed.version ?: "desconocida"} · ${formatBytes(installed.sizeBytes)}",
+                                    tr(
+                                        "Versión ${installed.version ?: "desconocida"} · ${formatBytes(installed.sizeBytes)}",
+                                        "Version ${installed.version ?: "unknown"} · ${formatBytes(installed.sizeBytes)}",
+                                        "Versão ${installed.version ?: "desconhecida"} · ${formatBytes(installed.sizeBytes)}",
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1899,7 +2002,7 @@ private fun HomeScreen(
                             playButton()
                             if (installed == null) {
                                 Text(
-                                    "Para jugar hace falta el juego: descárgalo del blog o importa el zip que ya tengas.",
+                                    tr("Para jugar hace falta el juego: descárgalo del blog o importa el zip que ya tengas.", "You need the game to play: download it from the blog or import the zip you already have.", "Para jogar é preciso ter o jogo: baixe-o do blog ou importe o zip que você já tem."),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1912,9 +2015,9 @@ private fun HomeScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Consejo", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                    Text(tr("Consejo", "Tip", "Dica"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                                     Text(
-                                        "Puedes importar una copia nueva del juego sin perder tus partidas: se conservan automáticamente.",
+                                        tr("Puedes importar una copia nueva del juego sin perder tus partidas: se conservan automáticamente.", "You can import a new copy of the game without losing your saves: they are kept automatically.", "Você pode importar uma cópia nova do jogo sem perder seus jogos salvos: eles são mantidos automaticamente."),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -1963,6 +2066,13 @@ private fun HomeScreen(
                             zibState = withContext(Dispatchers.IO) { runCatching { repo.zibelanCheck() }.getOrDefault(2) }
                         }
                     }
+                    if (outdated) {
+                        UpdateGameBanner(
+                            strings = strings,
+                            onDownload = { downloadUrl?.let(onOpenUrl) },
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
                     EvolutionHome(
                         zibelanOn = zibOn,
                         zibelanState = zibState,
@@ -2005,6 +2115,24 @@ private fun HomeScreen(
                 }
             }
             ImportPanel(busy = busy, progress = progress, lines = installLog)
+
+            if (showImportNote) {
+                val t = LocalLauncherStrings.current
+                AlertDialog(
+                    onDismissRequest = { showImportNote = false },
+                    title = { Text(t.importZipNoteTitle) },
+                    text = { Text(t.importZipNote) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showImportNote = false
+                            pickZipNow()
+                        }) { Text(t.importZip) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showImportNote = false }) { Text(t.back) }
+                    },
+                )
+            }
         }
     }
 }
@@ -2044,7 +2172,7 @@ private fun MaterialBrandTitle(logo: Painter?, wide: Boolean) {
             )
             if (wide) {
                 Text(
-                    "Inicio",
+                    tr("Inicio", "Home", "Início"),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -2064,8 +2192,8 @@ private fun MaterialHomeHero(
     onLaunch: () -> Unit,
     onDownload: () -> Unit,
     onImport: () -> Unit,
-    onOnline: () -> Unit,
-    onlineEnabled: Boolean = false,
+    importLabel: String,
+    strings: LauncherStrings,
     onOpenUrl: (String) -> Unit = {},
 ) {
     val canPlay = installed != null && !busy && !launching
@@ -2131,7 +2259,7 @@ private fun MaterialHomeHero(
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                     Text(
-                        "Cliente no oficial de Pokémon Reloaded",
+                        tr("Cliente no oficial de Pokémon Reloaded", "Unofficial Pokémon Reloaded client", "Cliente não oficial de Pokémon Reloaded"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = .72f),
                     )
@@ -2158,16 +2286,16 @@ private fun MaterialHomeHero(
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text(
-                            if (installed != null) "Listo para jugar" else "Falta instalar el juego",
+                            if (installed != null) tr("Listo para jugar", "Ready to play", "Pronto para jogar") else tr("Falta instalar el juego", "Game not installed", "Jogo não instalado"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
                             if (installed != null) {
-                                "${installed.version ?: "Versión desconocida"} · ${formatBytes(installed.sizeBytes)}"
+                                installed.version?.let { "$it · ${formatBytes(installed.sizeBytes)}" } ?: tr("Versión desconocida", "Unknown version", "Versão desconhecida") + " · ${formatBytes(installed.sizeBytes)}"
                             } else {
-                                "Descarga o importa tu copia para empezar."
+                                tr("Descarga o importa tu copia para empezar.", "Download or import your copy to get started.", "Baixe ou importe sua cópia para começar.")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2200,7 +2328,7 @@ private fun MaterialHomeHero(
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    if (launching) "Cargando..." else "Jugar",
+                    if (launching) tr("Cargando...", "Loading...", "Carregando...") else tr("Jugar", "Play", "Jogar"),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
@@ -2220,7 +2348,7 @@ private fun MaterialHomeHero(
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(7.dp))
                     Text(
-                        if (postVersion != null) "Descargar $postVersion" else "Descargar",
+                        if (postVersion != null) tr("Descargar $postVersion", "Download $postVersion", "Baixar $postVersion") else tr("Descargar", "Download", "Baixar"),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -2237,31 +2365,11 @@ private fun MaterialHomeHero(
                 ) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(7.dp))
-                    Text("Importar")
+                    Text(importLabel, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center, lineHeight = 16.sp)
                 }
             }
 
-            FilledTonalButton(
-                onClick = onOnline,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                shape = RoundedCornerShape(17.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = .46f),
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
-            ) {
-                Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(19.dp))
-                Spacer(Modifier.width(9.dp))
-                Text("Reloaded Online", fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(8.dp))
-                OnlineStatusPill(onlineEnabled)
-                Spacer(Modifier.weight(1f))
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = .7f),
-                )
-            }
+            ZibelanOnlinePromo(strings = strings, onOpen = { onOpenUrl(ZIBELAN_ONLINE_URL) })
         }
     }
 }
@@ -2273,7 +2381,7 @@ private fun MaterialNewsFeed(post: BlogPost, onOpenUrl: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Novedades", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black)
+            Text(tr("Novedades", "News", "Novidades"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black)
             Spacer(Modifier.weight(1f))
             Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
                 Text(
@@ -2360,7 +2468,7 @@ private fun MaterialNewsFeed(post: BlogPost, onOpenUrl: (String) -> Unit) {
                     ) {
                         Icon(Icons.Filled.Article, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Leer entrada completa")
+                        Text(tr("Leer entrada completa", "Read full post", "Ler publicação completa"))
                     }
                 }
             }
@@ -2405,8 +2513,8 @@ private fun DesktopHeroCard(
     onLaunch: () -> Unit,
     onDownload: () -> Unit,
     onImport: () -> Unit,
-    onOnline: () -> Unit,
-    onlineEnabled: Boolean = false,
+    importLabel: String,
+    strings: LauncherStrings,
     onOpenUrl: (String) -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -2445,7 +2553,7 @@ private fun DesktopHeroCard(
             DiscordCommunityButton(onClick = { onOpenUrl(DISCORD_INVITE_URL) })
 
             Text(
-                "Tu partida",
+                tr("Tu partida", "Your game", "Seu jogo"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onPrimaryContainer,
@@ -2471,7 +2579,7 @@ private fun DesktopHeroCard(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            if (installed != null) "Listo para jugar" else "Falta instalar el juego",
+                            if (installed != null) tr("Listo para jugar", "Ready to play", "Pronto para jogar") else tr("Falta instalar el juego", "Game not installed", "Jogo não instalado"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = scheme.onSurface,
@@ -2479,9 +2587,9 @@ private fun DesktopHeroCard(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             if (installed != null) {
-                                "${installed.version ?: "Versión desconocida"} · ${formatBytes(installed.sizeBytes)}"
+                                installed.version?.let { "$it · ${formatBytes(installed.sizeBytes)}" } ?: tr("Versión desconocida", "Unknown version", "Versão desconhecida") + " · ${formatBytes(installed.sizeBytes)}"
                             } else {
-                                "Descarga o importa tu copia para empezar."
+                                tr("Descarga o importa tu copia para empezar.", "Download or import your copy to get started.", "Baixe ou importe sua cópia para começar.")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
@@ -2524,7 +2632,7 @@ private fun DesktopHeroCard(
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    if (launching) "Cargando..." else "Jugar",
+                    if (launching) tr("Cargando...", "Loading...", "Carregando...") else tr("Jugar", "Play", "Jogar"),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
@@ -2544,7 +2652,7 @@ private fun DesktopHeroCard(
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(7.dp))
                     Text(
-                        if (postVersion != null) "Descargar $postVersion" else "Descargar",
+                        if (postVersion != null) tr("Descargar $postVersion", "Download $postVersion", "Baixar $postVersion") else tr("Descargar", "Download", "Baixar"),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -2561,31 +2669,11 @@ private fun DesktopHeroCard(
                 ) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(7.dp))
-                    Text("Importar")
+                    Text(importLabel, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center, lineHeight = 16.sp)
                 }
             }
 
-            FilledTonalButton(
-                onClick = onOnline,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                shape = RoundedCornerShape(17.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = scheme.surface.copy(alpha = 0.46f),
-                    contentColor = scheme.onPrimaryContainer,
-                ),
-            ) {
-                Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(19.dp))
-                Spacer(Modifier.width(9.dp))
-                Text("Reloaded Online", fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(8.dp))
-                OnlineStatusPill(onlineEnabled)
-                Spacer(Modifier.weight(1f))
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = scheme.onPrimaryContainer.copy(alpha = 0.7f),
-                )
-            }
+            ZibelanOnlinePromo(strings = strings, onOpen = { onOpenUrl(ZIBELAN_ONLINE_URL) })
 
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -2594,13 +2682,13 @@ private fun DesktopHeroCard(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "Consejo",
+                        tr("Consejo", "Tip", "Dica"),
                         style = MaterialTheme.typography.labelMedium,
                         color = scheme.primary,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "Puedes importar una copia nueva del juego sin perder tus partidas: se conservan automáticamente.",
+                        tr("Puedes importar una copia nueva del juego sin perder tus partidas: se conservan automáticamente.", "You can import a new copy of the game without losing your saves: they are kept automatically.", "Você pode importar uma nova cópia do jogo sem perder seus jogos salvos: eles são mantidos automaticamente."),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -2638,7 +2726,7 @@ private fun PcNewsPanel(
     PcPanel {
         when {
             loading -> {
-                Text("Cargando novedades…", style = MaterialTheme.typography.titleMedium)
+                Text(tr("Cargando novedades…", "Loading news…", "Carregando novidades…"), style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(12.dp))
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -2651,7 +2739,7 @@ private fun PcNewsPanel(
                 if (post.published != null) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Publicado el ${formatDate(post.publishedMillis ?: 0L)}",
+                        tr("Publicado el ${formatDate(post.publishedMillis ?: 0L)}", "Published on ${formatDate(post.publishedMillis ?: 0L)}", "Publicado em ${formatDate(post.publishedMillis ?: 0L)}"),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -2673,25 +2761,25 @@ private fun PcNewsPanel(
                 if (post.postUrl != null) {
                     Spacer(Modifier.height(8.dp))
                     TextButton(onClick = { onOpenUrl(post.postUrl) }) {
-                        Text("Leer la entrada completa")
+                        Text(tr("Leer la entrada completa", "Read the full post", "Ler a publicação completa"))
                     }
                 }
             }
             !networkGranted -> {
                 Text(
-                    "La app necesita permiso de red para leer las novedades del blog y descargar el juego.",
+                    tr("La app necesita permiso de red para leer las novedades del blog y descargar el juego.", "The app needs network permission to read the blog news and download the game.", "O app precisa de permissão de rede para ler as novidades do blog e baixar o jogo."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TextButton(onClick = onRetry) { Text("Reintentar") }
+                TextButton(onClick = onRetry) { Text(tr("Reintentar", "Retry", "Tentar novamente")) }
             }
             else -> {
                 Text(
-                    error?.let { "No pude leer el blog: $it" } ?: "El blog no devolvió ninguna entrada.",
+                    error?.let { tr("No pude leer el blog: $it", "Couldn't read the blog: $it", "Não consegui ler o blog: $it") } ?: tr("El blog no devolvió ninguna entrada.", "The blog returned no entries.", "O blog não retornou nenhuma publicação."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TextButton(onClick = onRetry) { Text("Reintentar") }
+                TextButton(onClick = onRetry) { Text(tr("Reintentar", "Retry", "Tentar novamente")) }
             }
         }
     }
@@ -2704,7 +2792,7 @@ private fun NewsFeed(post: BlogPost, onOpenUrl: (String) -> Unit) {
             Text(post.title, style = MaterialTheme.typography.headlineSmall)
             if (post.published != null) {
                 Text(
-                    text = "Publicado el ${formatDate(post.publishedMillis ?: 0L)}",
+                    text = tr("Publicado el ${formatDate(post.publishedMillis ?: 0L)}", "Published on ${formatDate(post.publishedMillis ?: 0L)}", "Publicado em ${formatDate(post.publishedMillis ?: 0L)}"),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -2738,7 +2826,7 @@ private fun NewsFeed(post: BlogPost, onOpenUrl: (String) -> Unit) {
                 onClick = { onOpenUrl(post.postUrl) },
                 modifier = Modifier.padding(horizontal = 16.dp),
             ) {
-                Text("Leer la entrada completa")
+                Text(tr("Leer la entrada completa", "Read the full post", "Ler a publicação completa"))
             }
         }
     }
@@ -2790,7 +2878,7 @@ private fun ImportPanel(busy: Boolean, progress: Int?, lines: List<String>) {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Text(
-                    text = if (progress == null) "Preparando el archivo…" else "Instalando el juego…",
+                    text = if (progress == null) tr("Preparando el archivo…", "Preparing the file…", "Preparando o arquivo…") else tr("Instalando el juego…", "Installing the game…", "Instalando o jogo…"),
                     style = MaterialTheme.typography.titleMedium,
                     textAlign = TextAlign.Center,
                 )
@@ -2820,7 +2908,7 @@ private fun ImportConsole(lines: List<String>) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Text("Registro", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Text(tr("Registro", "Log", "Registro"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             Text(
                 text = lines.takeLast(6).joinToString("\n"),
                 modifier = Modifier
@@ -2850,6 +2938,9 @@ private fun SettingsScreen(
     onTouch: () -> Unit,
     onControls: () -> Unit,
     onFps: () -> Unit,
+    onLanguage: () -> Unit,
+    onAppearance: () -> Unit,
+    onGraphics: () -> Unit,
     onUpdates: (() -> Unit)? = null,
     appVersion: String,
     theme: String,
@@ -2879,6 +2970,9 @@ private fun SettingsScreen(
             onTouch = onTouch,
             onControls = onControls,
             onFps = onFps,
+            onLanguage = onLanguage,
+            onAppearance = onAppearance,
+            onGraphics = onGraphics,
             onUpdates = onUpdates,
             onChanged = onChanged,
         )
@@ -2895,6 +2989,9 @@ private fun SettingsScreen(
             onTouch = onTouch,
             onControls = onControls,
             onFps = onFps,
+            onLanguage = onLanguage,
+            onAppearance = onAppearance,
+            onGraphics = onGraphics,
             onUpdates = onUpdates,
             appVersion = appVersion,
             theme = theme,
@@ -2996,6 +3093,9 @@ private fun MaterialSettingsScreen(
     onTouch: () -> Unit,
     onControls: () -> Unit,
     onFps: () -> Unit,
+    onLanguage: () -> Unit,
+    onAppearance: () -> Unit,
+    onGraphics: () -> Unit,
     onUpdates: (() -> Unit)? = null,
     appVersion: String,
     theme: String,
@@ -3010,54 +3110,18 @@ private fun MaterialSettingsScreen(
     var status by remember(revision) { mutableStateOf(repo.status()) }
     val installed = status as? GameStatus.Ready
     var language by remember { mutableStateOf(settings.language) }
-    var showLanguage by remember { mutableStateOf(false) }
     var darkTheme by remember(theme) { mutableStateOf(theme != "light") }
     var confirmingDelete by remember { mutableStateOf(false) }
-    var keepAspect by remember { mutableStateOf(settings.keepAspect) }
-    var renderer by remember { mutableStateOf(settings.renderer) }
-    var showRenderer by remember { mutableStateOf(false) }
-    var keepScreenOn by remember { mutableStateOf(settings.keepScreenOn) }
     var updateFound by remember { mutableStateOf<UpdateRelease?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
-    if (showLanguage) {
-        AlertDialog(
-            onDismissRequest = { showLanguage = false },
-            title = { Text("Seleccionar idioma") },
-            text = {
-                Column {
-                    listOf(
-                        "auto" to ("Automático" to "Según el idioma del teléfono"),
-                        "es" to ("Español" to "Texto del juego en español"),
-                        "en" to ("English" to "Game text in English"),
-                    ).forEachIndexed { index, (mode, titleSubtitle) ->
-                        val (title, subtitle) = titleSubtitle
-                        ChoiceRow(
-                            icon = Icons.Filled.Language,
-                            title = title,
-                            subtitle = subtitle,
-                            selected = language == mode,
-                            items = 3,
-                            index = index,
-                        ) {
-                            language = mode
-                            settings.language = mode
-                            showLanguage = false
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showLanguage = false }) { Text(LocalLauncherStrings.current.close) } },
-        )
-    }
-
     if (confirmingDelete) {
         AlertDialog(
             onDismissRequest = { confirmingDelete = false },
-            title = { Text("¿Borrar el juego?") },
-            text = { Text("Se borra la copia extraída (${formatBytes(installed?.sizeBytes ?: 0)}). Podrás volver a importarlo, pero tus partidas guardadas se pierden.") },
+            title = { Text(tr("¿Borrar el juego?", "Delete the game?", "Excluir o jogo?")) },
+            text = { Text(tr("Se borra la copia extraída (${formatBytes(installed?.sizeBytes ?: 0)}). Podrás volver a importarlo, pero tus partidas guardadas se pierden.", "The extracted copy (${formatBytes(installed?.sizeBytes ?: 0)}) will be deleted. You can import it again, but your saved games will be lost.", "A cópia extraída (${formatBytes(installed?.sizeBytes ?: 0)}) será excluída. Você poderá importá-lo novamente, mas seus jogos salvos serão perdidos.")) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmingDelete = false
@@ -3066,35 +3130,35 @@ private fun MaterialSettingsScreen(
                         status = repo.status()
                         onChanged()
                     }
-                }) { Text("Borrar") }
+                }) { Text(tr("Borrar", "Delete", "Excluir")) }
             },
-            dismissButton = { TextButton(onClick = { confirmingDelete = false }) { Text("Cancelar") } },
+            dismissButton = { TextButton(onClick = { confirmingDelete = false }) { Text(tr("Cancelar", "Cancel", "Cancelar")) } },
         )
     }
 
     updateFound?.let { release ->
         AlertDialog(
             onDismissRequest = { updateFound = null },
-            title = { Text("Actualización disponible") },
-            text = { Text("Hay una versión nueva: ${release.version}. Puedes abrir la página de la release para descargarla.") },
+            title = { Text(tr("Actualización disponible", "Update available", "Atualização disponível")) },
+            text = { Text(tr("Hay una versión nueva: ${release.version}. Puedes abrir la página de la release para descargarla.", "A new version is available: ${release.version}. You can open the release page to download it.", "Há uma nova versão: ${release.version}. Você pode abrir a página da release para baixá-la.")) },
             confirmButton = {
                 TextButton(onClick = {
                     updateFound = null
                     onOpenUrl(release.pageUrl)
-                }) { Text("Ver release") }
+                }) { Text(tr("Ver release", "View release", "Ver release")) }
             },
-            dismissButton = { TextButton(onClick = { updateFound = null }) { Text("Cerrar") } },
+            dismissButton = { TextButton(onClick = { updateFound = null }) { Text(tr("Cerrar", "Close", "Fechar")) } },
         )
     }
 
     if (desktop) {
         var section by remember { mutableStateOf(0) }
         val sections = listOf(
-            Triple("Juego", Icons.Filled.VideogameAsset, "Instalación, idioma, mods y partidas"),
-            Triple("Apariencia", Icons.Filled.Palette, "Temas, resolución y pantalla"),
-            Triple("Controles", Icons.Filled.SportsEsports, "Controles táctiles, mando y FPS"),
-            Triple("Sistema", Icons.Filled.Settings, "Actualizaciones y registros"),
-            Triple("Ayuda", Icons.Filled.Info, "Acerca de Reloaded OpenGMK"),
+            Triple(tr("Juego", "Game", "Jogo"), Icons.Filled.VideogameAsset, tr("Instalación, idioma, shaders y partidas", "Installation, language, shaders and saves", "Instalação, idioma, shaders e jogos salvos")),
+            Triple(tr("Apariencia", "Appearance", "Aparência"), Icons.Filled.Palette, tr("Temas, resolución y pantalla", "Themes, resolution and display", "Temas, resolução e tela")),
+            Triple(tr("Controles", "Controls", "Controles"), Icons.Filled.SportsEsports, tr("Controles táctiles, mando y FPS", "Touch controls, gamepad and FPS", "Controles de toque, gamepad e FPS")),
+            Triple(tr("Sistema", "System", "Sistema"), Icons.Filled.Settings, tr("Actualizaciones y registros", "Updates and logs", "Atualizações e logs")),
+            Triple(tr("Ayuda", "Help", "Ajuda"), Icons.Filled.Info, tr("Acerca de Reloaded OpenGMK", "About Reloaded OpenGMK", "Sobre o Reloaded OpenGMK")),
         )
         Box(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxSize()) {
@@ -3107,7 +3171,7 @@ private fun MaterialSettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        "AJUSTES",
+                        tr("AJUSTES", "SETTINGS", "CONFIGURAÇÕES"),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -3167,198 +3231,107 @@ private fun MaterialSettingsScreen(
 
                         when (section) {
                             0 -> {
-                                PcSettingsCard("Instalación") {
+                                PcSettingsCard(tr("Instalación", "Installation", "Instalação")) {
                                     if (installed == null) {
-                                        PcSettingRow(Icons.Filled.Info, "Sin juego instalado", "Impórtalo desde Inicio")
+                                        PcSettingRow(Icons.Filled.Info, tr("Sin juego instalado", "No game installed", "Nenhum jogo instalado"), tr("Impórtalo desde Inicio", "Import it from Home", "Importe-o na Página inicial"))
                                     } else {
-                                        PcSettingRow(Icons.Filled.VideogameAsset, "Versión", installed.version ?: "sin datos")
+                                        PcSettingRow(Icons.Filled.VideogameAsset, tr("Versión", "Version", "Versão"), installed.version ?: tr("sin datos", "no data", "sem dados"))
                                         PcSettingsDivider()
-                                        PcSettingRow(Icons.Filled.Storage, "Tamaño en disco", formatBytes(installed.sizeBytes))
+                                        PcSettingRow(Icons.Filled.Storage, tr("Tamaño en disco", "Size on disk", "Tamanho em disco"), formatBytes(installed.sizeBytes))
                                         PcSettingsDivider()
-                                        PcSettingRow(Icons.Filled.CalendarMonth, "Instalado el", formatDate(installed.installedAt))
+                                        PcSettingRow(Icons.Filled.CalendarMonth, tr("Instalado el", "Installed on", "Instalado em"), formatDate(installed.installedAt))
                                         PcSettingsDivider()
                                         PcSettingRow(
                                             Icons.Filled.Delete,
-                                            "Borrar el juego",
-                                            "Libera ${formatBytes(installed.sizeBytes)}",
+                                            tr("Borrar el juego", "Delete the game", "Excluir o jogo"),
+                                            tr("Libera ${formatBytes(installed.sizeBytes)}", "Frees ${formatBytes(installed.sizeBytes)}", "Libera ${formatBytes(installed.sizeBytes)}"),
                                             onClick = { confirmingDelete = true },
                                         )
                                     }
                                 }
-                                PcSettingsCard("Idioma") {
+                                PcSettingsCard(tr("Idioma", "Language", "Idioma")) {
                                     PcSettingRow(
                                         Icons.Filled.Language,
-                                        "Idioma del juego",
+                                        tr("Idioma del juego", "Game language", "Idioma do jogo"),
                                         when (language) {
                                             "es" -> "Español"
                                             "en" -> "English"
-                                            else -> "Automático"
+                                            "pt" -> "Português"
+                                            else -> tr("Automático", "Automatic", "Automático")
                                         },
-                                        onClick = { showLanguage = true },
+                                        onClick = onLanguage,
                                     )
                                 }
-                                PcSettingsCard("Juego y contenido") {
+                                PcSettingsCard(tr("Juego y contenido", "Game and content", "Jogo e conteúdo")) {
                                     PcSettingRow(
                                         Icons.Filled.Build,
-                                        "Gestionar mods",
-                                        "Activa o desactiva los mods instalados",
+                                        launcherStrings(settings.language).shadersTitle,
+                                        launcherStrings(settings.language).shadersRowSubtitle,
                                         onClick = onMods,
                                     )
                                     PcSettingsDivider()
                                     PcSettingRow(
                                         Icons.Filled.Save,
-                                        "Mis partidas",
-                                        if (installed == null) "El juego no está instalado" else "Consulta, importa y exporta tus partidas",
+                                        tr("Mis partidas", "My saves", "Meus jogos salvos"),
+                                        if (installed == null) tr("El juego no está instalado", "The game is not installed", "O jogo não está instalado") else tr("Consulta, importa y exporta tus partidas", "View, import and export your saves", "Veja, importe e exporte seus jogos salvos"),
                                         onClick = if (installed != null) onSaves else null,
                                     )
                                 }
                             }
                             1 -> {
-                                PcSettingsCard("Tema") {
-                                    PcSettingRow(
-                                        Icons.Filled.DarkMode,
-                                        "Modo oscuro",
-                                        when (darkMode) {
-                                            "dark" -> "Siempre oscuro"
-                                            "light" -> "Siempre claro"
-                                            else -> "Sigue al sistema"
-                                        },
-                                        trailing = {
-                                            RadioButton(selected = darkMode == "auto", onClick = null)
-                                        },
-                                        onClick = { onDarkModeChange("auto") },
-                                    )
-                                    PcSettingsDivider()
-                                    PcSettingRow(
-                                        Icons.Filled.LightMode,
-                                        "Modo claro forzado",
-                                        "Útil si el sistema no informa el tema",
-                                        trailing = {
-                                            RadioButton(selected = darkMode == "light", onClick = null)
-                                        },
-                                        onClick = { onDarkModeChange("light") },
-                                    )
-                                    PcSettingsDivider()
-                                    PcSettingRow(
-                                        Icons.Filled.DarkMode,
-                                        "Modo oscuro forzado",
-                                        "Negro y azul, como Windows 11",
-                                        trailing = {
-                                            RadioButton(selected = darkMode == "dark", onClick = null)
-                                        },
-                                        onClick = { onDarkModeChange("dark") },
-                                    )
-                                }
-                                PcSettingsCard("Estilo visual") {
+                                PcSettingsCard(tr("Aspecto", "Look", "Aspecto")) {
                                     PcSettingRow(
                                         Icons.Filled.Palette,
-                                        "Material You",
-                                        "Adaptado a los colores del sistema",
-                                        trailing = { RadioButton(selected = theme == "material", onClick = null) },
-                                        onClick = { onThemeChange("material") },
+                                        tr("Apariencia", "Appearance", "Aparência"),
+                                        tr("Tema claro u oscuro y estilo visual", "Light or dark theme and visual style", "Tema claro ou escuro e estilo visual"),
+                                        onClick = onAppearance,
                                     )
                                     PcSettingsDivider()
-                                    PcSettingRow(
-                                        Icons.Filled.Palette,
-                                        "Liquid Glass",
-                                        "Cristal translúcido, reflejos y fondo degradado",
-                                        trailing = { RadioButton(selected = theme == "liquid", onClick = null) },
-                                        onClick = { onThemeChange("liquid") },
-                                    )
-                                }
-                                PcSettingsCard("Resolución") {
-                                    PcSettingRow(
-                                        Icons.Filled.Fullscreen,
-                                        "Rellenar la pantalla",
-                                        "La imagen ocupa toda la ventana",
-                                        trailing = { RadioButton(selected = !keepAspect, onClick = null) },
-                                        onClick = {
-                                            keepAspect = false
-                                            settings.keepAspect = false
-                                        },
-                                    )
-                                    PcSettingsDivider()
-                                    PcSettingRow(
-                                        Icons.Filled.AspectRatio,
-                                        "Mantener proporción",
-                                        "Aspecto clásico con bandas oscuras",
-                                        trailing = { RadioButton(selected = keepAspect, onClick = null) },
-                                        onClick = {
-                                            keepAspect = true
-                                            settings.keepAspect = true
-                                        },
-                                    )
-                                }
-                                PcSettingsCard("Gráficos") {
                                     PcSettingRow(
                                         Icons.Filled.Memory,
-                                        "Renderizador",
-                                        when (renderer) {
-                                            "opengl" -> "OpenGL, forzado"
-                                            "dx12" -> "DirectX 12 (wgpu)"
-                                            "vulkan" -> "Vulkan (wgpu)"
-                                            "gl" -> "OpenGL por wgpu"
-                                            "wgpu" -> "wgpu, automático"
-                                            else -> "Automático (OpenGL)"
-                                        },
-                                        onClick = { showRenderer = true },
-                                    )
-                                }
-                                PcSettingsCard("Pantalla") {
-                                    PcSettingRow(
-                                        Icons.Filled.LightMode,
-                                        "Mantener la pantalla encendida",
-                                        "Evita que se bloquee mientras juegas",
-                                        trailing = {
-                                            Switch(checked = keepScreenOn, onCheckedChange = {
-                                                keepScreenOn = it
-                                                settings.keepScreenOn = it
-                                            })
-                                        },
-                                        onClick = {
-                                            keepScreenOn = !keepScreenOn
-                                            settings.keepScreenOn = keepScreenOn
-                                        },
+                                        tr("Gráficos", "Graphics", "Gráficos"),
+                                        tr("Renderizador, imagen y FPS", "Renderer, picture and FPS", "Renderizador, imagem e FPS"),
+                                        onClick = onGraphics,
                                     )
                                 }
                             }
                             2 -> {
-                                PcSettingsCard("Entrada") {
+                                PcSettingsCard(tr("Entrada", "Input", "Entrada")) {
                                     PcSettingRow(
                                         Icons.Filled.Tune,
-                                        "Controles táctiles",
-                                        "Estilo, movimiento, transparencia y editores",
+                                        tr("Controles táctiles", "Touch controls", "Controles de toque"),
+                                        tr("Estilo, movimiento, transparencia y editores", "Style, movement, transparency and editors", "Estilo, movimento, transparência e editores"),
                                         onClick = onTouch,
                                     )
                                     PcSettingsDivider()
                                     PcSettingRow(
                                         Icons.Filled.SportsEsports,
-                                        "Mando",
-                                        "Elige qué botón hace cada tecla y pruébalo",
+                                        tr("Mando", "Controller", "Controle"),
+                                        tr("Elige qué botón hace cada tecla y pruébalo", "Choose which button each key does and test it", "Escolha qual botão cada tecla aciona e teste"),
                                         onClick = onControls,
                                     )
                                 }
-                                PcSettingsCard("Rendimiento") {
+                                PcSettingsCard(tr("Rendimiento", "Performance", "Desempenho")) {
                                     PcSettingRow(
                                         Icons.Filled.Speed,
                                         "FPS",
-                                        "Modifica el framerate del juego",
+                                        tr("Modifica el framerate del juego", "Changes the game's frame rate", "Altera a taxa de quadros do jogo"),
                                         onClick = onFps,
                                     )
                                 }
                             }
                             3 -> {
-                                PcSettingsCard("Aplicación") {
+                                PcSettingsCard(tr("Aplicación", "Application", "Aplicativo")) {
                                     PcSettingRow(
                                         Icons.Filled.SystemUpdate,
-                                        "Versión de la app: $appVersion",
-                                        "Actualizaciones: busca, descarga e instala",
+                                        tr("Versión de la app: $appVersion", "App version: $appVersion", "Versão do app: $appVersion"),
+                                        tr("Actualizaciones: busca, descarga e instala", "Updates: check, download and install", "Atualizações: procurar, baixar e instalar"),
                                         onClick = {
                                             if (onUpdates != null) onUpdates()
                                             else scope.launch {
                                                 val found = checkForUpdate(appVersion, supportedAbis).getOrNull()
                                                 if (found != null) updateFound = found
-                                                else snackbar.showSnackbar("Ya tienes la última versión ($appVersion).")
+                                                else snackbar.showSnackbar(tr("Ya tienes la última versión ($appVersion).", "You already have the latest version ($appVersion).", "Você já tem a versão mais recente ($appVersion)."))
                                             }
                                         },
                                     )
@@ -3366,18 +3339,18 @@ private fun MaterialSettingsScreen(
                                     PcSettingRow(
                                         Icons.Filled.Article,
                                         "Logs",
-                                        "Comparte los registros si algo falla",
+                                        tr("Comparte los registros si algo falla", "Share the logs if something fails", "Compartilhe os registros se algo falhar"),
                                         onClick = onLogs,
                                     )
                                 }
                             }
                             else -> {
                                 PcSettingsCard("Reloaded OpenGMK") {
-                                    PcSettingRow(Icons.Filled.Info, "Versión $appVersion", "Cliente de escritorio para Pokémon Reloaded")
+                                    PcSettingRow(Icons.Filled.Info, tr("Versión $appVersion", "Version $appVersion", "Versão $appVersion"), tr("Cliente de escritorio para Pokémon Reloaded", "Desktop client for Pokémon Reloaded", "Cliente de desktop para Pokémon Reloaded"))
                                     PcSettingsDivider()
-                                    PcSettingRow(Icons.Filled.Article, "Acerca de", "Créditos, licencias y aviso", onClick = onAbout)
+                                    PcSettingRow(Icons.Filled.Article, tr("Acerca de", "About", "Sobre"), tr("Créditos, licencias y aviso", "Credits, licenses and notice", "Créditos, licenças e aviso"), onClick = onAbout)
                                     PcSettingsDivider()
-                                    PcSettingRow(Icons.Filled.Language, "Proyecto", "github.com/Klisee/Reloaded-OpenGMK", onClick = {
+                                    PcSettingRow(Icons.Filled.Language, tr("Proyecto", "Project", "Projeto"), "github.com/Klisee/Reloaded-OpenGMK", onClick = {
                                         onOpenUrl("https://github.com/Klisee/Reloaded-OpenGMK")
                                     })
                                 }
@@ -3388,43 +3361,6 @@ private fun MaterialSettingsScreen(
                 }
             }
             SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp))
-        }
-        if (showRenderer) {
-            val options = if (desktop) {
-                listOf(
-                    Triple("auto", "Automático", "OpenGL, el backend probado. Es lo que se usa por defecto."),
-                    Triple("opengl", "OpenGL", "Fuerza el backend clásico en todas las plataformas."),
-                    Triple("dx12", "DirectX 12", "wgpu sobre Direct3D 12. El más rápido en Windows modernos."),
-                    Triple("vulkan", "Vulkan", "wgpu sobre Vulkan. Buen rendimiento en Windows y Linux."),
-                    Triple("gl", "OpenGL por wgpu", "wgpu sobre OpenGL. Útil si fallan DX12 y Vulkan."),
-                    Triple("wgpu", "wgpu automático", "Deja que wgpu elija la mejor API disponible."),
-                )
-            } else {
-                listOf(
-                    Triple("auto", "Automático", "OpenGL, el backend probado. Es lo que se usa por defecto."),
-                    Triple("opengl", "OpenGL", "Fuerza el backend clásico en todas las plataformas."),
-                    Triple("vulkan", gpuBackendLabel(), "Backend wgpu. Experimental; puede ir más fino en móviles modernos."),
-                )
-            }
-            AlertDialog(
-                onDismissRequest = { showRenderer = false },
-                title = { Text("Renderizador") },
-                text = {
-                    Column {
-                        options.forEachIndexed { index, (value, title, subtitle) ->
-                            ChoiceRow(
-                                icon = Icons.Filled.Memory,
-                                title = title,
-                                subtitle = subtitle,
-                                selected = renderer == value,
-                                items = options.size,
-                                index = index,
-                            ) { renderer = value; settings.renderer = value; showRenderer = false }
-                        }
-                    }
-                },
-                confirmButton = { TextButton(onClick = { showRenderer = false }) { Text("Cerrar") } },
-            )
         }
         return
     }
@@ -3437,13 +3373,13 @@ private fun MaterialSettingsScreen(
                 title = {
                     Column(Modifier.padding(start = 2.dp)) {
                         Text(
-                            "Ajustes",
+                            tr("Ajustes", "Settings", "Configurações"),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Black,
                         )
                         Spacer(Modifier.height(1.dp))
                         Text(
-                            "Personaliza tu experiencia",
+                            tr("Personaliza tu experiencia", "Personalize your experience", "Personalize sua experiência"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -3465,23 +3401,23 @@ private fun MaterialSettingsScreen(
         ) {
             Spacer(Modifier.height(4.dp))
 
-            MaterialSettingsSection("Juego") {
+            MaterialSettingsSection(tr("Juego", "Game", "Jogo")) {
                 if (installed == null) {
                     MaterialSettingRow(
                         icon = Icons.Filled.Info,
-                        title = "Sin juego instalado",
-                        subtitle = "Impórtalo desde Inicio",
+                        title = tr("Sin juego instalado", "No game installed", "Nenhum jogo instalado"),
+                        subtitle = tr("Impórtalo desde Inicio", "Import it from Home", "Importe-o pela Página inicial"),
                     )
                 } else {
                     MaterialSettingRow(
                         icon = Icons.Filled.VideogameAsset,
-                        title = "Versión",
-                        subtitle = installed.version ?: "sin datos",
+                        title = tr("Versión", "Version", "Versão"),
+                        subtitle = installed.version ?: tr("sin datos", "no data", "sem dados"),
                     )
                     MaterialSettingDivider()
                     MaterialSettingRow(
                         icon = Icons.Filled.Storage,
-                        title = "Tamaño en disco",
+                        title = tr("Tamaño en disco", "Size on disk", "Tamanho em disco"),
                         subtitle = formatBytes(installed.sizeBytes),
                         iconContainer = MaterialTheme.colorScheme.secondaryContainer,
                         iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -3489,7 +3425,7 @@ private fun MaterialSettingsScreen(
                     MaterialSettingDivider()
                     MaterialSettingRow(
                         icon = Icons.Filled.CalendarMonth,
-                        title = "Instalado el",
+                        title = tr("Instalado el", "Installed on", "Instalado em"),
                         subtitle = formatDate(installed.installedAt),
                         iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
                         iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -3497,39 +3433,58 @@ private fun MaterialSettingsScreen(
                     MaterialSettingDivider()
                     MaterialSettingRow(
                         icon = Icons.Filled.Delete,
-                        title = "Borrar el juego",
-                        subtitle = "Libera ${formatBytes(installed.sizeBytes)}",
+                        title = tr("Borrar el juego", "Delete the game", "Excluir o jogo"),
+                        subtitle = tr("Libera ${formatBytes(installed.sizeBytes)}", "Frees ${formatBytes(installed.sizeBytes)}", "Libera ${formatBytes(installed.sizeBytes)}"),
                         destructive = true,
                         onClick = { confirmingDelete = true },
                     )
                 }
             }
 
-            MaterialSettingsSection("Preferencias") {
+            MaterialSettingsSection(tr("General", "General", "Geral")) {
                 MaterialSettingRow(
                     icon = Icons.Filled.Language,
-                    title = "Idioma del juego",
+                    title = tr("Idioma", "Language", "Idioma"),
                     subtitle = when (language) {
                         "es" -> "Español"
                         "en" -> "English"
-                        else -> "Automático"
+                        "pt" -> "Português"
+                        else -> tr("Automático", "Automatic", "Automático")
                     },
-                    onClick = { showLanguage = true },
+                    onClick = onLanguage,
                 )
                 MaterialSettingDivider()
                 MaterialSettingRow(
-                    icon = Icons.Filled.Build,
-                    title = "Gestionar mods",
-                    subtitle = "Activa o desactiva los mods instalados",
+                    icon = Icons.Filled.Palette,
+                    title = tr("Apariencia", "Appearance", "Aparência"),
+                    subtitle = tr("Tema claro u oscuro y estilo visual", "Light or dark theme and visual style", "Tema claro ou escuro e estilo visual"),
                     iconContainer = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    onClick = onAppearance,
+                )
+                MaterialSettingDivider()
+                MaterialSettingRow(
+                    icon = Icons.Filled.Memory,
+                    title = tr("Gráficos", "Graphics", "Gráficos"),
+                    subtitle = tr("Renderizador, imagen, pantalla y FPS", "Renderer, picture, screen and FPS", "Renderizador, imagem, tela e FPS"),
+                    iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    onClick = onGraphics,
+                )
+            }
+
+            MaterialSettingsSection(tr("Contenido", "Content", "Conteúdo")) {
+                MaterialSettingRow(
+                    icon = Icons.Filled.Build,
+                    title = launcherStrings(settings.language).shadersTitle,
+                    subtitle = launcherStrings(settings.language).shadersRowSubtitle,
                     onClick = onMods,
                 )
                 MaterialSettingDivider()
                 MaterialSettingRow(
                     icon = Icons.Filled.Save,
-                    title = "Mis partidas",
-                    subtitle = if (installed == null) "El juego no está instalado" else "Consulta, importa y exporta tus partidas",
+                    title = tr("Mis partidas", "My saves", "Meus jogos salvos"),
+                    subtitle = if (installed == null) tr("El juego no está instalado", "The game is not installed", "O jogo não está instalado") else tr("Consulta, importa y exporta tus partidas", "View, import and export your saves", "Veja, importe e exporte seus jogos salvos"),
                     iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                     enabled = installed != null,
@@ -3537,145 +3492,25 @@ private fun MaterialSettingsScreen(
                 )
             }
 
-            MaterialSettingsSection("Apariencia") {
-                MaterialSettingRow(
-                    icon = Icons.Filled.DarkMode,
-                    title = "Modo oscuro",
-                    subtitle = when (darkMode) {
-                        "dark" -> "Siempre oscuro"
-                        "light" -> "Siempre claro"
-                        else -> "Sigue al sistema"
-                    },
-                    trailing = { RadioButton(selected = darkMode == "auto", onClick = null) },
-                    onClick = { onDarkModeChange("auto") },
-                )
-                MaterialSettingDivider()
-                MaterialSettingRow(
-                    icon = Icons.Filled.LightMode,
-                    title = "Modo claro forzado",
-                    subtitle = "Útil si el sistema no informa el tema",
-                    trailing = { RadioButton(selected = darkMode == "light", onClick = null) },
-                    onClick = { onDarkModeChange("light") },
-                )
-                MaterialSettingDivider()
-                MaterialSettingRow(
-                    icon = Icons.Filled.Nightlight,
-                    title = "Modo oscuro forzado",
-                    subtitle = "Negro y azul, como Windows 11",
-                    trailing = { RadioButton(selected = darkMode == "dark", onClick = null) },
-                    onClick = { onDarkModeChange("dark") },
-                )
-                MaterialSettingDivider()
-                MaterialSettingRow(
-                    icon = Icons.Filled.Palette,
-                    title = "Material You",
-                    subtitle = "Colores adaptados al sistema",
-                    trailing = { RadioButton(selected = theme == "material", onClick = null) },
-                    onClick = { onThemeChange("material") },
-                )
-                MaterialSettingDivider()
-                MaterialSettingRow(
-                    icon = Icons.Filled.Brush,
-                    title = "Liquid Glass",
-                    subtitle = "Cristal translúcido, reflejos y fondo degradado",
-                    iconContainer = MaterialTheme.colorScheme.secondaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    trailing = { RadioButton(selected = theme == "liquid", onClick = null) },
-                    onClick = { onThemeChange("liquid") },
-                )
-                MaterialSettingDivider()
-                MaterialSettingRow(
-                    icon = Icons.Filled.Fullscreen,
-                    title = "Rellenar la pantalla",
-                    subtitle = "La imagen ocupa todo el móvil, aunque se deforme un poco",
-                    iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    trailing = { RadioButton(selected = !keepAspect, onClick = null) },
-                    onClick = {
-                        keepAspect = false
-                        settings.keepAspect = false
-                    },
-                )
-                MaterialSettingDivider()
-                MaterialSettingRow(
-                    icon = Icons.Filled.AspectRatio,
-                    title = "Mantener la proporción",
-                    subtitle = "El aspecto clásico del PC, con bandas oscuras a los lados",
-                    trailing = { RadioButton(selected = keepAspect, onClick = null) },
-                    onClick = {
-                        keepAspect = true
-                        settings.keepAspect = true
-                    },
-                )
-                MaterialSettingDivider()
-                MaterialSettingRow(
-                    icon = Icons.Filled.LightMode,
-                    title = "Mantener la pantalla encendida",
-                    subtitle = "Evita que el móvil se bloquee mientras juegas",
-                    iconContainer = MaterialTheme.colorScheme.secondaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    trailing = {
-                        Switch(
-                            checked = keepScreenOn,
-                            onCheckedChange = {
-                                keepScreenOn = it
-                                settings.keepScreenOn = it
-                            },
-                        )
-                    },
-                    onClick = {
-                        keepScreenOn = !keepScreenOn
-                        settings.keepScreenOn = keepScreenOn
-                    },
-                )
-            }
-
-            MaterialSettingsSection("Gráficos") {
-                MaterialSettingRow(
-                    icon = Icons.Filled.Memory,
-                    title = "Renderizador",
-                    subtitle = when (renderer) {
-                        "opengl" -> "OpenGL, forzado"
-                        "dx12" -> "DirectX 12 (wgpu)"
-                        "vulkan" -> "Vulkan (wgpu)"
-                        "gl" -> "OpenGL por wgpu"
-                        "wgpu" -> "wgpu, automático"
-                        else -> "Automático (OpenGL)"
-                    },
-                    iconContainer = MaterialTheme.colorScheme.secondaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    onClick = { showRenderer = true },
-                )
-            }
-
-            MaterialSettingsSection("Controles") {
+            MaterialSettingsSection(tr("Controles", "Controls", "Controles")) {
                 MaterialSettingRow(
                     icon = Icons.Filled.Tune,
-                    title = "Controles táctiles",
-                    subtitle = "Estilo, movimiento, transparencia y editores",
+                    title = tr("Controles táctiles", "Touch controls", "Controles por toque"),
+                    subtitle = tr("Estilo, movimiento, transparencia y editores", "Style, movement, transparency and editors", "Estilo, movimento, transparência e editores"),
                     onClick = onTouch,
                 )
                 MaterialSettingDivider()
                 MaterialSettingRow(
                     icon = Icons.Filled.SportsEsports,
-                    title = "Mando",
-                    subtitle = "Elige qué botón hace cada tecla y pruébalo",
+                    title = tr("Mando", "Gamepad", "Controle"),
+                    subtitle = tr("Elige qué botón hace cada tecla y pruébalo", "Choose which button does what for each key and test it", "Escolha qual botão faz cada tecla e teste-o"),
                     iconContainer = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                     onClick = onControls,
                 )
-                MaterialSettingDivider()
-                MaterialSettingRow(
-                    icon = Icons.Filled.Speed,
-                    title = "FPS",
-                    subtitle = "Modifica el framerate del juego a tu gusto",
-                    iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    onClick = onFps,
-                )
             }
 
-            MaterialSettingsSection("Sistema") {
+            MaterialSettingsSection(tr("Sistema", "System", "Sistema")) {
                 MaterialSettingRow(
                     icon = Icons.Filled.SystemUpdate,
                     title = "Reloaded Evolution $appVersion",
@@ -3687,7 +3522,7 @@ private fun MaterialSettingsScreen(
                 MaterialSettingRow(
                     icon = Icons.Filled.Article,
                     title = "Logs",
-                    subtitle = "Comparte los registros si algo falla",
+                    subtitle = tr("Comparte los registros si algo falla", "Share the logs if something fails", "Compartilhe os registros se algo falhar"),
                     iconContainer = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                     onClick = onLogs,
@@ -3695,8 +3530,8 @@ private fun MaterialSettingsScreen(
                 MaterialSettingDivider()
                 MaterialSettingRow(
                     icon = Icons.Filled.Info,
-                    title = "Acerca de",
-                    subtitle = "Versión, créditos y aviso",
+                    title = tr("Acerca de", "About", "Sobre"),
+                    subtitle = tr("Versión, créditos y aviso", "Version, credits and notice", "Versão, créditos e aviso"),
                     iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                     onClick = onAbout,
@@ -3704,43 +3539,6 @@ private fun MaterialSettingsScreen(
             }
 
             Spacer(Modifier.height(8.dp))
-        }
-        if (showRenderer) {
-            val options = if (desktop) {
-                listOf(
-                    Triple("auto", "Automático", "OpenGL, el backend probado. Es lo que se usa por defecto."),
-                    Triple("opengl", "OpenGL", "Fuerza el backend clásico en todas las plataformas."),
-                    Triple("dx12", "DirectX 12", "wgpu sobre Direct3D 12. El más rápido en Windows modernos."),
-                    Triple("vulkan", "Vulkan", "wgpu sobre Vulkan. Buen rendimiento en Windows y Linux."),
-                    Triple("gl", "OpenGL por wgpu", "wgpu sobre OpenGL. Útil si fallan DX12 y Vulkan."),
-                    Triple("wgpu", "wgpu automático", "Deja que wgpu elija la mejor API disponible."),
-                )
-            } else {
-                listOf(
-                    Triple("auto", "Automático", "OpenGL, el backend probado. Es lo que se usa por defecto."),
-                    Triple("opengl", "OpenGL", "Fuerza el backend clásico en todas las plataformas."),
-                    Triple("vulkan", gpuBackendLabel(), "Backend wgpu. Experimental; puede ir más fino en móviles modernos."),
-                )
-            }
-            AlertDialog(
-                onDismissRequest = { showRenderer = false },
-                title = { Text("Renderizador") },
-                text = {
-                    Column {
-                        options.forEachIndexed { index, (value, title, subtitle) ->
-                            ChoiceRow(
-                                icon = Icons.Filled.Memory,
-                                title = title,
-                                subtitle = subtitle,
-                                selected = renderer == value,
-                                items = options.size,
-                                index = index,
-                            ) { renderer = value; settings.renderer = value; showRenderer = false }
-                        }
-                    }
-                },
-                confirmButton = { TextButton(onClick = { showRenderer = false }) { Text("Cerrar") } },
-            )
         }
     }
 }
@@ -3757,7 +3555,7 @@ private fun CircleBackButton(onClick: () -> Unit) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Volver",
+                    contentDescription = tr("Volver", "Back", "Voltar"),
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(22.dp),
                 )
@@ -3883,7 +3681,7 @@ private fun SavesScreen(
             scope.launch {
                 val result = withContext(Dispatchers.IO) { repo.importSlot(file, index) }
                 revision++
-                snackbar.showSnackbar(result.fold({ "Partida importada en la ranura $index." }, { "No pude importar: ${it.message}" }))
+                snackbar.showSnackbar(result.fold({ tr("Partida importada en la ranura $index.", "Save imported into slot $index.", "Jogo salvo importado no slot $index.") }, { tr("No pude importar: ${it.message}", "Couldn't import: ${it.message}", "Não foi possível importar: ${it.message}") }))
             }
         }
     }
@@ -3894,11 +3692,11 @@ private fun SavesScreen(
             result.onSuccess { file ->
                 if (onSaveFile != null) {
                     onSaveFile("partidas-reloaded.zip", file.readBytes())
-                    snackbar.showSnackbar("Elige dónde guardar las partidas.")
+                    snackbar.showSnackbar(tr("Elige dónde guardar las partidas.", "Choose where to save the saves.", "Escolha onde salvar os jogos salvos."))
                 } else {
-                    snackbar.showSnackbar("Partidas exportadas.")
+                    snackbar.showSnackbar(tr("Partidas exportadas.", "Saves exported.", "Jogos salvos exportados."))
                 }
-            }.onFailure { snackbar.showSnackbar("No pude exportar: ${it.message}") }
+            }.onFailure { snackbar.showSnackbar(tr("No pude exportar: ${it.message}", "Couldn't export: ${it.message}", "Não foi possível exportar: ${it.message}")) }
         }
     }
 
@@ -3909,7 +3707,7 @@ private fun SavesScreen(
                 val result = withContext(Dispatchers.IO) { repo.importSaves(file) }
                 revision++
                 snackbar.showSnackbar(
-                    result.fold({ "Partidas, equipos y personajes restaurados." }, { "No pude importar: ${it.message}" }),
+                    result.fold({ tr("Partidas, equipos y personajes restaurados.", "Saves, teams and characters restored.", "Jogos salvos, equipes e personagens restaurados.") }, { tr("No pude importar: ${it.message}", "Couldn't import: ${it.message}", "Não foi possível importar: ${it.message}") }),
                 )
             }
         }
@@ -3918,19 +3716,19 @@ private fun SavesScreen(
     deleting?.let { index ->
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text("Borrar la partida") },
-            text = { Text("¿Seguro que quieres borrar la ranura $index? Esta acción no se puede deshacer.") },
+            title = { Text(tr("Borrar la partida", "Delete save", "Excluir jogo salvo")) },
+            text = { Text(tr("¿Seguro que quieres borrar la ranura $index? Esta acción no se puede deshacer.", "Are you sure you want to delete slot $index? This action cannot be undone.", "Tem certeza de que deseja excluir o slot $index? Esta ação não pode ser desfeita.")) },
             confirmButton = {
                 TextButton(onClick = {
                     deleting = null
                     scope.launch {
                         val result = withContext(Dispatchers.IO) { repo.deleteSlot(index) }
                         revision++
-                        snackbar.showSnackbar(result.fold({ "Partida $index borrada." }, { "No pude borrar: ${it.message}" }))
+                        snackbar.showSnackbar(result.fold({ tr("Partida $index borrada.", "Save $index deleted.", "Jogo salvo $index excluído.") }, { tr("No pude borrar: ${it.message}", "Couldn't delete: ${it.message}", "Não foi possível excluir: ${it.message}") }))
                     }
-                }) { Text("Borrar") }
+                }) { Text(tr("Borrar", "Delete", "Excluir")) }
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancelar") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text(tr("Cancelar", "Cancel", "Cancelar")) } },
         )
     }
 
@@ -3938,7 +3736,7 @@ private fun SavesScreen(
         topBar = {
             TopAppBar(
                 colors = reloadedTopBarColors(),
-                title = { Text("Mis partidas", modifier = Modifier.padding(start = 2.dp)) },
+                title = { Text(tr("Mis partidas", "My saves", "Meus jogos salvos"), modifier = Modifier.padding(start = 2.dp)) },
                 navigationIcon = { onBack?.let { ReloadedBackButton(it) } },
             )
         },
@@ -3958,7 +3756,7 @@ private fun SavesScreen(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text("Leyendo las partidas…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("Leyendo las partidas…", "Reading saves…", "Lendo os jogos salvos…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 return@Column
             }
@@ -3974,7 +3772,7 @@ private fun SavesScreen(
 
             Spacer(Modifier.height(2.dp))
             Text(
-                "RANURAS",
+                tr("RANURAS", "SLOTS", "SLOTS"),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp),
@@ -3999,11 +3797,11 @@ private fun SavesScreen(
                                                 result.onSuccess { file ->
                                                     if (onSaveFile != null) {
                                                         onSaveFile("partida${slot.index}.zip", file.readBytes())
-                                                        snackbar.showSnackbar("Elige dónde guardar la partida.")
+                                                        snackbar.showSnackbar(tr("Elige dónde guardar la partida.", "Choose where to save the save file.", "Escolha onde salvar o jogo salvo."))
                                                     } else {
-                                                        snackbar.showSnackbar("Partida exportada.")
+                                                        snackbar.showSnackbar(tr("Partida exportada.", "Save exported.", "Jogo salvo exportado."))
                                                     }
-                                                }.onFailure { snackbar.showSnackbar("No pude exportar: ${it.message}") }
+                                                }.onFailure { snackbar.showSnackbar(tr("No pude exportar: ${it.message}", "Couldn't export: ${it.message}", "Não foi possível exportar: ${it.message}")) }
                                             }
                                         },
                                         onImport = { importInto(slot.index) },
@@ -4032,11 +3830,11 @@ private fun SavesScreen(
                                 result.onSuccess { file ->
                                     if (onSaveFile != null) {
                                         onSaveFile("partida${slot.index}.zip", file.readBytes())
-                                        snackbar.showSnackbar("Elige dónde guardar la partida.")
+                                        snackbar.showSnackbar(tr("Elige dónde guardar la partida.", "Choose where to save the save file.", "Escolha onde salvar o jogo salvo."))
                                     } else {
-                                        snackbar.showSnackbar("Partida exportada.")
+                                        snackbar.showSnackbar(tr("Partida exportada.", "Save exported.", "Jogo salvo exportado."))
                                     }
-                                }.onFailure { snackbar.showSnackbar("No pude exportar: ${it.message}") }
+                                }.onFailure { snackbar.showSnackbar(tr("No pude exportar: ${it.message}", "Couldn't export: ${it.message}", "Não foi possível exportar: ${it.message}")) }
                             }
                         },
                         onImport = { importInto(slot.index) },
@@ -4117,7 +3915,7 @@ private fun NjSavesTabs(evolution: Boolean) {
 }
 
 @Composable
-private fun SavesHero(
+internal fun SavesHero(
     used: Int,
     total: Int,
     onExportAll: () -> Unit,
@@ -4129,30 +3927,39 @@ private fun SavesHero(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
+        // Texto arriba y botones debajo: en pantallas estrechas el texto no se queda en una columna de una letra.
+        Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.fillMaxWidth()) {
                 Text(
-                    if (used == 0) "Sin partidas guardadas" else "$used de $total ranuras en uso",
+                    if (used == 0) tr("Sin partidas guardadas", "No saves", "Nenhum jogo salvo") else tr("$used de $total ranuras en uso", "$used of $total slots in use", "$used de $total slots em uso"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "Las partidas viven en la carpeta del juego. Puedes copiarlas o restaurarlas cuando quieras.",
+                    tr("Las partidas viven en la carpeta del juego. Puedes copiarlas o restaurarlas cuando quieras.", "Saves live in the game's folder. You can copy or restore them whenever you want.", "Os jogos salvos ficam na pasta do jogo. Você pode copiá-los ou restaurá-los quando quiser."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.width(16.dp))
+            // Uno bajo otro: con fuentes anchas (tema Pixel) o pantallas estrechas el texto no se corta.
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = onImportAll, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(tr("Importar todo", "Import all", "Importar tudo"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(onClick = onExportAll, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(tr("Exportar todo", "Export all", "Exportar tudo"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun SaveSlotCard(
+internal fun SaveSlotCard(
     slot: SaveSlot,
     onExport: () -> Unit,
     onImport: () -> Unit,
@@ -4166,8 +3973,8 @@ private fun SaveSlotCard(
     val scheme = MaterialTheme.colorScheme
     val njTint = if (evolution) Color(0xFFFDE047) else Color(0xFF7FE3FF)
     val shape = RoundedCornerShape(16.dp)
-    val portraitSize = if (wide) 104.dp else 84.dp
-    val pkmnSize = if (wide) 84.dp else 64.dp
+    val portraitSize = if (wide) 104.dp else 72.dp
+    val pkmnSize = if (wide) 84.dp else 56.dp
 
     Surface(
         shape = shape,
@@ -4177,19 +3984,19 @@ private fun SaveSlotCard(
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 20.dp, bottom = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 16.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.Top,
             ) {
                 SpriteFrame(
                     path = art.portraitPath,
                     fallback = Icons.Filled.Person,
                     size = portraitSize,
-                    contentDescription = "Protagonista de la ranura ${slot.index}",
+                    contentDescription = tr("Protagonista de la ranura ${slot.index}", "Protagonist of slot ${slot.index}", "Protagonista do slot ${slot.index}"),
                 )
-                Spacer(Modifier.width(18.dp))
+                Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "RANURA ${slot.index}",
+                        tr("RANURA ${slot.index}", "SLOT ${slot.index}", "SLOT ${slot.index}"),
                         style = MaterialTheme.typography.labelSmall,
                         color = scheme.onSurfaceVariant,
                         fontWeight = FontWeight.Medium,
@@ -4197,7 +4004,7 @@ private fun SaveSlotCard(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        if (filled) slot.name.orEmpty() else "Vacía",
+                        if (filled) slot.name.orEmpty() else tr("Vacía", "Empty", "Vazio"),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -4206,30 +4013,30 @@ private fun SaveSlotCard(
                     )
                     Spacer(Modifier.height(10.dp))
                     if (filled) {
-                        SlotInfoRow(Icons.Filled.Place, "Ubicación", slot.place.orEmpty().ifBlank { "—" })
-                        SlotInfoRow(Icons.Filled.CatchingPokemon, "Vistos", slot.seen ?: "—")
-                        SlotInfoRow(Icons.Filled.Favorite, "Capturados", slot.caught ?: "—")
+                        SlotInfoRow(Icons.Filled.Place, tr("Ubicación", "Location", "Localização"), slot.place.orEmpty().ifBlank { "—" })
+                        SlotInfoRow(Icons.Filled.CatchingPokemon, tr("Vistos", "Seen", "Vistos"), slot.seen ?: "—")
+                        SlotInfoRow(Icons.Filled.Favorite, tr("Capturados", "Caught", "Capturados"), slot.caught ?: "—")
                     } else {
                         Text(
-                            "No hay ninguna partida en esta ranura.",
+                            tr("No hay ninguna partida en esta ranura.", "There is no save in this slot.", "Não há nenhum jogo salvo neste slot."),
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
                         )
                     }
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     SpriteFrame(
                         path = if (filled) art.pkmnPath else null,
                         fallback = Icons.Filled.CatchingPokemon,
                         size = pkmnSize,
-                        contentDescription = "Pokémon actual de la ranura ${slot.index}",
+                        contentDescription = tr("Pokémon actual de la ranura ${slot.index}", "Current Pokémon in slot ${slot.index}", "Pokémon atual do slot ${slot.index}"),
                     )
                     if (filled) {
                         IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
                             Icon(
                                 Icons.Filled.Delete,
-                                contentDescription = "Borrar la ranura ${slot.index}",
+                                contentDescription = tr("Borrar la ranura ${slot.index}", "Delete slot ${slot.index}", "Excluir o slot ${slot.index}"),
                                 tint = scheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -4250,13 +4057,13 @@ private fun SaveSlotCard(
                 TextButton(onClick = onImport, shape = RoundedCornerShape(10.dp), colors = ButtonDefaults.textButtonColors(contentColor = njTint)) {
                     Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Importar")
+                    Text(tr("Importar", "Import", "Importar"))
                 }
                 Spacer(Modifier.width(4.dp))
                 TextButton(onClick = onExport, enabled = filled, shape = RoundedCornerShape(10.dp), colors = ButtonDefaults.textButtonColors(contentColor = njTint)) {
                     Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Exportar")
+                    Text(tr("Exportar", "Export", "Exportar"))
                 }
                 Spacer(Modifier.weight(1f))
                 if (filled) {
@@ -4291,28 +4098,31 @@ private fun SaveSlotCard(
 private fun SlotInfoRow(icon: ImageVector, label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
     ) {
         Icon(
             icon,
             contentDescription = null,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.padding(top = 2.dp).size(16.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.width(8.dp))
         Text(
             label,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.widthIn(min = 88.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 96.dp),
         )
+        Spacer(Modifier.width(8.dp))
         Text(
             value,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -4352,16 +4162,22 @@ private fun SpriteFrame(
     }
 }
 
+@Composable
+private fun ModsScreen(repo: GameStore, settings: SettingsStore, onBack: (() -> Unit)?) = ShadersScreen(repo, settings, onBack)
+
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ModsScreen(
+private fun EvolutionModsScreen(
     repo: GameStore,
     onPickZip: ((PickedFile?) -> Unit) -> Unit,
+    onSaveFile: ((String, ByteArray) -> Unit)?,
+    onShaders: () -> Unit,
     onBack: (() -> Unit)?,
 ) {
     var revision by remember { mutableStateOf(0) }
     var enabled by remember(revision) { mutableStateOf(repo.modsEnabled()) }
-    val mods = remember(revision) { repo.mods() }
+    val mods = remember(revision) { repo.mods().filter { repo.isContentMod(it) } }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
@@ -4371,6 +4187,7 @@ private fun ModsScreen(
                 colors = reloadedTopBarColors(),
                 title = { Text("Mods", modifier = Modifier.padding(start = 2.dp)) },
                 navigationIcon = { onBack?.let { ReloadedBackButton(it) } },
+                actions = { TextButton(onClick = onShaders) { Text("Shaders") } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar, modifier = Modifier.padding(bottom = 16.dp)) },
@@ -4409,6 +4226,19 @@ private fun ModsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.extraLarge,
             ) { Text("Importar mod .zip") }
+            if (onSaveFile != null) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val exe = withContext(Dispatchers.IO) { runCatching { repo.gameExeForExport() }.getOrNull() }
+                            if (exe == null) snackbar.showSnackbar("Primero instala el juego.")
+                            else onSaveFile(exe.first, exe.second)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.extraLarge,
+                ) { Text("Exportar .exe del juego (para modding)") }
+            }
 
             if (enabled) {
                 if (mods.isEmpty()) {
@@ -4472,6 +4302,7 @@ private fun ModsScreen(
     }
 }
 
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TouchScreen(
@@ -4480,7 +4311,10 @@ private fun TouchScreen(
     onAppearance: () -> Unit,
     onAssets: () -> Unit,
     onBack: () -> Unit,
+    /** En PC no se elige entre controles del launcher y oficiales: es una opción solo de móvil. */
+    desktop: Boolean = false,
 ) {
+    val t = launcherStrings(settings.language)
     var appearance by remember { mutableStateOf(settings.touchAppearance) }
     var move by remember { mutableStateOf(settings.moveMode) }
     var scale by remember { mutableStateOf(settings.touchScale) }
@@ -4489,21 +4323,16 @@ private fun TouchScreen(
     fun saveAppearance(next: TouchAppearance) {
         appearance = next
         settings.touchAppearance = next
-        settings.touchStyle = if (next.style == TouchStyle.ORIGINAL) "modern" else "classic"
-        if (next.style == TouchStyle.ORIGINAL) {
-            move = "joystick"
-            settings.moveMode = move
-        } else {
-            move = "dpad"
-            settings.moveMode = move
-        }
+        // El estilo solo cambia la imagen de los botones del launcher; no toca el movimiento.
+        // Antes, elegir "Original" forzaba el joystick y el resto forzaba la cruceta, de modo que
+        // el ajuste de Movimiento parecía no guardarse.
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 colors = reloadedTopBarColors(),
-                title = { Text("Controles tactiles") },
+                title = { Text(t.touchScreenTitle) },
                 navigationIcon = { ReloadedBackButton(onBack) },
             )
         },
@@ -4513,20 +4342,39 @@ private fun TouchScreen(
             modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            if (appearance.style != TouchStyle.ORIGINAL) {
-                SettingsGroup("Movimiento") {
+            if (!desktop) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    t.controlsGroup,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+                ControlsChoiceCards(
+                    selected = appearance.controls,
+                    onSelect = { chosen -> saveAppearance(appearance.copy(controls = chosen)) },
+                    design = appearance.design,
+                    onDesign = { chosen -> saveAppearance(appearance.copy(design = chosen)) },
+                    t = t,
+                )
+            }
+
+            // Cruceta o joystick solo tiene sentido con los controles del launcher: los oficiales
+            // los dibuja el juego y su forma no se puede cambiar desde aquí.
+            if (appearance.controls == TouchControls.DEFAULT) {
+                SettingsGroup(t.movementGroup) {
                     ChoiceRow(
                         icon = Icons.Filled.SportsEsports,
-                        title = "Joystick",
-                        subtitle = "Palanca analógica: mueve en cualquier dirección",
+                        title = t.joystickTitle,
+                        subtitle = t.joystickBody,
                         selected = move == "joystick",
                         items = 2,
                         index = 0,
                     ) { move = "joystick"; settings.moveMode = move }
                     ChoiceRow(
                         icon = Icons.Filled.SportsEsports,
-                        title = "Cruceta",
-                        subtitle = "Cruceta de cuatro direcciones, con vibración al marcar",
+                        title = t.dpadTitle,
+                        subtitle = t.dpadBody,
                         selected = move == "dpad",
                         items = 2,
                         index = 1,
@@ -4534,71 +4382,61 @@ private fun TouchScreen(
                 }
             }
 
-            SettingsGroup("Estilo visual") {
-                TouchStyle.entries.forEachIndexed { index, style ->
-                    ChoiceRow(
+            // La transparencia, el tamaño y los editores solo afectan a los controles del launcher.
+            // Con los oficiales los dibuja el juego y estos ajustes no se aplicarían.
+            if (appearance.controls == TouchControls.DEFAULT) {
+                SettingsGroup(t.sizeGroup) {
+                    SliderRow(
+                        icon = Icons.Filled.Opacity,
+                        title = t.opacityTitle,
+                        subtitle = "${(opacity * 100).roundToInt()} %",
+                        value = opacity,
+                        items = 2,
+                        index = 0,
+                    ) { opacity = it; settings.touchOpacity = it }
+                    SliderRow(
+                        icon = Icons.Filled.Fullscreen,
+                        title = t.scaleTitle,
+                        subtitle = "${(scale * 100).roundToInt()} %",
+                        value = scale,
+                        items = 2,
+                        index = 1,
+                    ) { scale = it; settings.touchScale = it }
+                }
+
+                SettingsGroup(t.editorsGroup) {
+                    NavRow(
+                        icon = Icons.Filled.Tune,
+                        title = t.layoutEditorTitle,
+                        subtitle = t.layoutEditorBody,
+                        items = 3,
+                        index = 0,
+                        onClick = onEditor,
+                    )
+                    NavRow(
                         icon = Icons.Filled.VideogameAsset,
-                        title = style.title,
-                        subtitle = when (style) {
-                            TouchStyle.ORIGINAL -> "Sprites originales del juego"
-                            TouchStyle.MINIMAL -> "Botones suaves con anillos y etiquetas limpias"
-                            TouchStyle.PIXEL -> "Botones con relieve estilo Pixel"
-                        },
-                        selected = appearance.style == style,
-                        items = TouchStyle.entries.size,
-                        index = index,
-                    ) { saveAppearance(appearance.copy(style = style)) }
+                        title = t.spritePacksTitle,
+                        subtitle = t.spritePacksBody,
+                        items = 3,
+                        index = 1,
+                        onClick = onAssets,
+                    )
+                    NavRow(
+                        icon = Icons.Filled.Settings,
+                        title = t.spriteColorsTitle,
+                        subtitle = t.spriteColorsBody,
+                        items = 3,
+                        index = 2,
+                        onClick = onAppearance,
+                    )
                 }
             }
 
-            SettingsGroup("Transparencia y tamaño") {
-                SliderRow(
-                    icon = Icons.Filled.Opacity,
-                    title = "Opacidad de los botones",
-                    subtitle = "${(opacity * 100).roundToInt()} %",
-                    value = opacity,
-                    items = 2,
-                    index = 0,
-                ) { opacity = it; settings.touchOpacity = it }
-                SliderRow(
-                    icon = Icons.Filled.Fullscreen,
-                    title = "Tamaño de los botones",
-                    subtitle = "${(scale * 100).roundToInt()} %",
-                    value = scale,
-                    items = 2,
-                    index = 1,
-                ) { scale = it; settings.touchScale = it }
-            }
-
-            SettingsGroup("Editores") {
-                NavRow(
-                    icon = Icons.Filled.Tune,
-                    title = "Posiciones y tamaño",
-                    subtitle = "Arrastra y redimensiona por perfil (Exploración, Combate...)",
-                    items = 3,
-                    index = 0,
-                    onClick = onEditor,
-                )
-                NavRow(
-                    icon = Icons.Filled.VideogameAsset,
-                    title = "Sprites y paquetes",
-                    subtitle = "Cambia la imagen de un botón o importa un pack",
-                    items = 3,
-                    index = 1,
-                    onClick = onAssets,
-                )
-                NavRow(
-                    icon = Icons.Filled.Settings,
-                    title = "Animaciones y vibración",
-                    subtitle = "Ajustes finos de la apariencia",
-                    items = 3,
-                    index = 2,
-                    onClick = onAppearance,
-                )
-            }
-
             Text(
-                "El botón SEL aparece en exploración (movimientos) y en combate (equipo) con el estilo clásico. Los cambios se aplican al volver a entrar al juego.",
+                when (appearance.controls) {
+                    TouchControls.DEFAULT -> t.launcherControlsNote
+                    TouchControls.OFFICIAL -> t.officialControlsNote
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -4663,9 +4501,9 @@ private fun FpsScreen(settings: SettingsStore, refreshRate: Float, onBack: () ->
                     Icon(Icons.Filled.Speed, contentDescription = null, tint = scheme.onSurfaceVariant)
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Mostrar FPS en el juego", style = MaterialTheme.typography.titleMedium)
+                        Text(tr("Mostrar FPS en el juego", "Show FPS in game", "Mostrar FPS no jogo"), style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Superpone un contador en la esquina del juego.",
+                            tr("Superpone un contador en la esquina del juego.", "Overlays a counter in the corner of the game.", "Sobrepõe um contador no canto do jogo."),
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
                         )
@@ -4676,7 +4514,7 @@ private fun FpsScreen(settings: SettingsStore, refreshRate: Float, onBack: () ->
             }
 
             Text(
-                "LÍMITE DE FOTOGRAMAS",
+                tr("LÍMITE DE FOTOGRAMAS", "FRAME RATE LIMIT", "LIMITE DE QUADROS"),
                 style = MaterialTheme.typography.labelSmall,
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp),
@@ -4686,31 +4524,31 @@ private fun FpsScreen(settings: SettingsStore, refreshRate: Float, onBack: () ->
                 FpsModeCard(
                     title = "Original",
                     value = "30 FPS",
-                    description = "El ritmo clásico de Pokémon Reloaded. Todo se mueve como en la versión de Game Maker 8.",
+                    description = tr("El ritmo clásico de Pokémon Reloaded. Todo se mueve como en la versión de Game Maker 8.", "The classic Pokémon Reloaded pace. Everything moves like in the Game Maker 8 version.", "O ritmo clássico do Pokémon Reloaded. Tudo se move como na versão do Game Maker 8."),
                     selected = fps == "original",
                     enabled = true,
-                    badge = "Recomendado",
+                    badge = tr("Recomendado", "Recommended", "Recomendado"),
                 ) { select("original") }
                 FpsModeCard(
-                    title = "Fluido",
+                    title = tr("Fluido", "Smooth", "Fluido"),
                     value = "60 FPS",
-                    description = "El doble de fotogramas. Animaciones más suaves; el motor lo soporta de forma experimental.",
+                    description = tr("El doble de fotogramas. Animaciones más suaves; el motor lo soporta de forma experimental.", "Double the frames. Smoother animations; the engine supports it experimentally.", "O dobro de quadros. Animações mais suaves; o motor oferece suporte experimental."),
                     selected = fps == "60",
                     enabled = true,
                     badge = "Experimental",
                 ) { select("60") }
                 FpsModeCard(
-                    title = "Muy fluido",
+                    title = tr("Muy fluido", "Very smooth", "Muito fluido"),
                     value = "120 FPS",
-                    description = "Fuerza 120 fotogramas por segundo. En pantallas de menos Hz puede provocar tirones; pruébalo.",
+                    description = tr("Fuerza 120 fotogramas por segundo. En pantallas de menos Hz puede provocar tirones; pruébalo.", "Forces 120 frames per second. On screens with fewer Hz it may cause stuttering; try it out.", "Força 120 quadros por segundo. Em telas com menos Hz pode causar travadinhas; experimente."),
                     selected = fps == "120",
                     enabled = true,
                     badge = "Experimental",
                 ) { select("120") }
                 FpsModeCard(
-                    title = "Máximo de pantalla",
+                    title = tr("Máximo de pantalla", "Screen maximum", "Máximo da tela"),
                     value = "$detectedHz FPS",
-                    description = "Corre justo a la frecuencia de tu pantalla ($detectedHz Hz), sin pasarse ni quedarse corto.",
+                    description = tr("Corre justo a la frecuencia de tu pantalla ($detectedHz Hz), sin pasarse ni quedarse corto.", "Runs exactly at your screen's refresh rate ($detectedHz Hz), no more and no less.", "Roda exatamente na taxa de atualização da sua tela ($detectedHz Hz), sem passar nem ficar abaixo."),
                     selected = fps == "uncapped",
                     enabled = true,
                     badge = "Experimental",
@@ -4728,7 +4566,7 @@ private fun FpsScreen(settings: SettingsStore, refreshRate: Float, onBack: () ->
                         Icon(Icons.Filled.Info, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            "Los modos por encima de 30 FPS son experimentales: si notas aceleraciones, velocidad extra o fallos, vuelve a Original y repórtalo.",
+                            tr("Los modos por encima de 30 FPS son experimentales: si notas aceleraciones, velocidad extra o fallos, vuelve a Original y repórtalo.", "Modes above 30 FPS are experimental: if you notice speed-ups, extra speed or glitches, go back to Original and report it.", "Os modos acima de 30 FPS são experimentais: se notar aceleração, velocidade extra ou falhas, volte para Original e relate o problema."),
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
                         )
@@ -4766,7 +4604,7 @@ private fun FpsScreenPanel(
     ) {
         Column(Modifier.padding(20.dp)) {
             Text(
-                "PANTALLA DETECTADA",
+                tr("PANTALLA DETECTADA", "DETECTED SCREEN", "TELA DETECTADA"),
                 style = MaterialTheme.typography.labelSmall,
                 color = scheme.onSurfaceVariant,
             )
@@ -4802,7 +4640,7 @@ private fun FpsScreenPanel(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "Jugando a $active FPS",
+                            tr("Jugando a $active FPS", "Playing at $active FPS", "Jogando a $active FPS"),
                             style = MaterialTheme.typography.labelMedium,
                         )
                     }
@@ -4813,7 +4651,7 @@ private fun FpsScreenPanel(
             Spacer(Modifier.height(14.dp))
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Ajusta el límite a lo que detectó tu pantalla.",
+                    tr("Ajusta el límite a lo que detectó tu pantalla.", "Adjust the limit to what your screen detected.", "Ajuste o limite ao que sua tela detectou."),
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -4822,7 +4660,7 @@ private fun FpsScreenPanel(
                 FilledTonalButton(onClick = onAutoAdjust, shape = RoundedCornerShape(10.dp)) {
                     Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (mode == recommended) "Ya ajustado a $hz Hz" else "Usar $hz Hz")
+                    Text(if (mode == recommended) tr("Ya ajustado a $hz Hz", "Already set to $hz Hz", "Já ajustado a $hz Hz") else tr("Usar $hz Hz", "Use $hz Hz", "Usar $hz Hz"))
                 }
             }
         }
@@ -4836,7 +4674,7 @@ private fun FpsGauge(refreshRate: Float) {
         FpsGaugeStep("30", "Hz", true, Modifier.weight(1f))
         FpsGaugeStep("60", "Hz", true, Modifier.weight(1f))
         FpsGaugeStep("120", "Hz", true, Modifier.weight(1f))
-        FpsGaugeStep("$detected", "Tu pantalla", true, Modifier.weight(1f))
+        FpsGaugeStep("$detected", tr("Tu pantalla", "Your screen", "Sua tela"), true, Modifier.weight(1f))
     }
 }
 
@@ -4935,45 +4773,6 @@ private fun FpsModeCard(
             )
             Spacer(Modifier.width(10.dp))
             RadioButton(selected = selected, onClick = null, enabled = enabled)
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun LogsScreen(repo: GameStore, revision: Int, onSettings: () -> Unit, onShare: ((String) -> Unit)?) {
-    var text by remember { mutableStateOf("Cargando…") }
-    var nonce by remember { mutableStateOf(0) }
-
-    LaunchedEffect(revision, nonce) {
-        text = withContext(Dispatchers.IO) { readLog(repo) }
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                colors = reloadedTopBarColors(),
-                title = { Text("Logs") },
-                actions = {
-                    IconButton(onClick = { nonce++ }) { Icon(Icons.Filled.Refresh, "Actualizar") }
-                    if (onShare != null) {
-                        IconButton(onClick = { onShare(text) }) { Icon(Icons.Filled.Share, "Compartir") }
-                    }
-                    CircleIconButton(Icons.Filled.Settings, "Ajustes", onSettings)
-                    Spacer(Modifier.width(6.dp))
-                },
-            )
-        },
-        contentWindowInsets = WindowInsets(0.dp),
-    ) { padding ->
-        androidx.compose.foundation.text.selection.SelectionContainer {
-            Text(
-                text,
-                modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp).padding(bottom = BottomNavSpace).verticalScroll(rememberScrollState()),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
@@ -5456,13 +5255,13 @@ private fun onlineEngineEvents(log: String): String {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AboutScreen(appVersion: String, logo: Painter?, onOpenUrl: (String) -> Unit, onBack: () -> Unit) {
+internal fun AboutScreen(appVersion: String, logo: Painter?, onOpenUrl: (String) -> Unit, onLicenses: () -> Unit, onBack: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Scaffold(
         topBar = {
             TopAppBar(
                 colors = reloadedTopBarColors(),
-                title = { Text("Acerca de", modifier = Modifier.padding(start = 2.dp)) },
+                title = { Text(tr("Acerca de", "About", "Sobre"), modifier = Modifier.padding(start = 2.dp)) },
                 navigationIcon = { ReloadedBackButton(onBack) },
             )
         },
@@ -5496,69 +5295,79 @@ private fun AboutScreen(appVersion: String, logo: Painter?, onOpenUrl: (String) 
                 )
             }
 
-            AboutSection("EL JUEGO") {
+            AboutSection(tr("EL JUEGO", "THE GAME", "O JOGO")) {
                 AboutCard {
                     AboutTextRow(
-                        "Pokémon Reloaded es un fangame hecho con Game Maker 8 en 2008, con más de una " +
+                        tr(
+                            "Pokémon Reloaded es un fangame hecho con Game Maker 8 en 2008, con más de una " +
                             "década de actualizaciones. Todo su contenido pertenece a sus autores.",
+                            "Pokémon Reloaded is a fangame made with Game Maker 8 in 2008, with more than a " +
+                            "decade of updates. All of its content belongs to its authors.",
+                            "Pokémon Reloaded é um fangame feito com Game Maker 8 em 2008, com mais de uma " +
+                            "década de atualizações. Todo o seu conteúdo pertence aos seus autores.",
+                        ),
                     )
                 }
             }
 
-            AboutSection("EL MOTOR") {
+            AboutSection(tr("EL MOTOR", "THE ENGINE", "O MOTOR")) {
                 AboutCard {
                     AboutPersonRow(
                         icon = Icons.Filled.Memory,
                         title = "OpenGMK",
-                        subtitle = "Reimplementación nativa en Rust",
-                        detail = "Código abierto",
+                        subtitle = tr("Reimplementación nativa en Rust", "Native reimplementation in Rust", "Reimplementação nativa em Rust"),
+                        detail = tr("Código abierto", "Open source", "Código aberto"),
                     )
                     AboutDivider()
                     AboutTextRow(
-                        "En lugar de emular Windows, traduce los datos del Game Maker 8 a instrucciones " +
+                        tr(
+                            "En lugar de emular Windows, traduce los datos del Game Maker 8 a instrucciones " +
                             "nativas. Por eso el juego carga rápido y puede correr por encima de los 30 FPS.",
+                            "Instead of emulating Windows, it translates Game Maker 8 data into native " +
+                            "instructions. That's why the game loads fast and can run above 30 FPS.",
+                            "Em vez de emular o Windows, ele traduz os dados do Game Maker 8 em instruções " +
+                            "nativas. Por isso o jogo carrega rápido e pode rodar acima de 30 FPS.",
+                        ),
                     )
                 }
             }
 
-            AboutSection("ESTE LAUNCHER") {
+            AboutSection(tr("ESTE LAUNCHER", "THIS LAUNCHER", "ESTE LAUNCHER")) {
                 AboutCard {
                     AboutPersonRow(
                         icon = Icons.Filled.Favorite,
                         title = "Reloaded OpenGMK",
-                        subtitle = "Launcher comunitario",
-                        detail = "Sin ánimo de lucro",
+                        subtitle = tr("Launcher comunitario", "Community launcher", "Launcher da comunidade"),
+                        detail = tr("Sin ánimo de lucro", "Non-profit", "Sem fins lucrativos"),
                     )
                     AboutDivider()
                     AboutTextRow(
-                        "Interfaz, importación del juego, partidas, mods y ajustes. " +
+                        tr(
+                            "Interfaz, importación del juego, partidas, shaders y ajustes. " +
                             "Disponible para Android, Windows y Linux.",
+                            "Interface, game import, saves, shaders and settings. " +
+                            "Available for Android, Windows and Linux.",
+                            "Interface, importação do jogo, partidas salvas, shaders e configurações. " +
+                            "Disponível para Android, Windows e Linux.",
+                        ),
                     )
                 }
             }
 
-            AboutSection("CÓDIGO Y LICENCIAS") {
-                AboutCard {
-                    AboutLicenseRow(
-                        icon = Icons.Filled.Brush,
-                        title = "Tipografía",
-                        detail = "Google Sans Flex",
-                        license = "SIL OFL",
-                    )
-                    AboutDivider()
-                    AboutLicenseRow(
-                        icon = Icons.Filled.Opacity,
-                        title = "Liquid Glass",
-                        detail = "Backdrop de Kyant0",
-                        license = "Apache 2.0",
-                    )
-                    AboutDivider()
-                    AboutLicenseRow(
-                        icon = Icons.Filled.CatchingPokemon,
-                        title = "Pokémon",
-                        detail = "Nintendo, Game Freak y Creatures",
-                        license = "Marcas de sus autores",
-                    )
+            AboutSection(tr("CÓDIGO Y LICENCIAS", "CODE AND LICENSES", "CÓDIGO E LICENÇAS")) {
+                var openLicense by remember { mutableStateOf<LicenseItem?>(null) }
+                val everything = licenseGroups().flatMap { it.items }
+                val featured = everything.filter { it.name in setOf("Reloaded OpenGMK", "OpenGMK", "wgpu", "Pixelify Sans", "Google Sans Flex", "Pixelarticons", "Backdrop") }
+                LicenseRows(featured) { openLicense = it }
+                openLicense?.let { LicenseTextDialog(it) { openLicense = null } }
+                Button(
+                    onClick = onLicenses,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Filled.Article, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(tr("Ver todos los avisos y licencias", "See all notices and licenses", "Ver todos os avisos e licenças"))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
@@ -5568,42 +5377,33 @@ private fun AboutScreen(appVersion: String, logo: Painter?, onOpenUrl: (String) 
                     ) {
                         Icon(Icons.Filled.Article, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(7.dp))
-                        Text("Ver código")
+                        Text(tr("Ver código", "View code", "Ver código"))
                     }
                     OutlinedButton(
-                        onClick = { onOpenUrl("https://www.gnu.org/licenses/old-licenses/gpl-2.0.html") },
+                        onClick = { onOpenUrl("https://github.com/OpenGMK/OpenGMK") },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Filled.Article, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Filled.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(7.dp))
-                        Text("Licencia GPL")
+                        Text(tr("Motor OpenGMK", "OpenGMK engine", "Motor OpenGMK"))
                     }
-                }
-                OutlinedButton(
-                    onClick = { onOpenUrl("https://github.com/OpenGMK/OpenGMK") },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Filled.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(7.dp))
-                    Text("Ver el motor OpenGMK")
                 }
             }
 
-            AboutSection("VERSIÓN") {
+            AboutSection(tr("VERSIÓN", "VERSION", "VERSÃO")) {
                 AboutCard {
                     AboutVersionRow("Launcher", appVersion)
                     AboutDivider()
-                    AboutVersionRow("Plataforma", platformLabel())
+                    AboutVersionRow(tr("Plataforma", "Platform", "Plataforma"), platformLabel())
                     AboutDivider()
-                    AboutVersionRow("Motor", "OpenGMK · Rust")
+                    AboutVersionRow(tr("Motor", "Engine", "Motor"), "OpenGMK · Rust")
                 }
             }
 
             HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
             Text(
-                "Reloaded OpenGMK es un launcher no oficial para Pokemon Reloaded, no estamos afiliados a GameFreak, ni a Fer Productions",
+                tr("Reloaded OpenGMK es un launcher no oficial para Pokemon Reloaded, no estamos afiliados a GameFreak, ni a Fer Productions", "Reloaded OpenGMK is an unofficial launcher for Pokemon Reloaded; we are not affiliated with GameFreak or Fer Productions", "Reloaded OpenGMK é um launcher não oficial para Pokemon Reloaded, não somos afiliados à GameFreak nem à Fer Productions"),
                 style = MaterialTheme.typography.labelSmall,
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -5748,34 +5548,6 @@ private fun AboutTextRow(text: String) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
     )
-}
-
-@Composable
-private fun AboutLicenseRow(icon: ImageVector, title: String, detail: String, license: String) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.width(12.dp))
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = scheme.surfaceContainerHighest,
-        ) {
-            Text(
-                license,
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-        }
-    }
 }
 
 @Composable

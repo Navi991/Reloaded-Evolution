@@ -203,6 +203,25 @@ fn find_pokemon(game_dir: &Path, id: i32) -> Option<(PathBuf, SystemTime)> {
 }
 
 /// The first frame of a GIF as RGBA. Only the first frame is needed for a card thumbnail.
+/// 7.3.21: primer fotograma cuyo dibujo ocupa casi tanto como el que mas (personaje entero y quieto).
+fn nj_still_gif_frame(path: &Path) -> io::Result<RgbaImage> {
+    let file = fs::File::open(path)?;
+    let decoder = GifDecoder::new(BufReader::new(file)).map_err(image_error)?;
+    let mut frames: Vec<(usize, RgbaImage)> = Vec::new();
+    for frame in decoder.into_frames().take(80) {
+        let Ok(frame) = frame else { break };
+        let buffer = frame.into_buffer();
+        let solid = buffer.pixels().filter(|p| p.0[3] > 40).count();
+        frames.push((solid, buffer));
+    }
+    let most = frames.iter().map(|f| f.0).max().unwrap_or(0);
+    if most == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "GIF sin dibujo"))
+    }
+    let pick = frames.iter().position(|f| f.0 * 100 >= most * 85).unwrap_or(0);
+    Ok(frames.swap_remove(pick).1)
+}
+
 fn first_gif_frame(path: &Path) -> io::Result<RgbaImage> {
     let file = fs::File::open(path)?;
     let decoder = GifDecoder::new(BufReader::new(file)).map_err(image_error)?;
@@ -285,4 +304,119 @@ mod tests {
         assert_eq!(parse_slot_nfo("Name\r\n1\r\n2\r\nPlace\r\nsprite\r\n448\r\n20260802"), None);
         assert_eq!(parse_slot_nfo("Name\r\n1\r\n2\r\nPlace\r\n1383\r\npkmn\r\n20260802"), None);
     }
+}
+
+
+/// Reloaded Evolution: deja `data/cache/ui/pkmn_<id>.png` para el equipo del inicio de la app.
+pub fn nj_export_pokemon(game_dir: &Path, id: i32) {
+    let out_dir = game_dir.join(CACHE_DIR);
+    let out = out_dir.join(format!("pkmn_{id}.png"));
+    if out.is_file() {
+        return
+    }
+    let Some((gif, _)) = find_pokemon(game_dir, id) else {
+        eprintln!("[nj-equipo] no hay GIF para el pokemon {id}");
+        return
+    };
+    let _ = fs::create_dir_all(&out_dir);
+    match first_gif_frame(&gif) {
+        Ok(image) => {
+            if let Err(error) = save_image(&out, image) {
+                eprintln!("[nj-equipo] {}: {error}", out.display());
+            }
+        },
+        Err(error) => eprintln!("[nj-equipo] {}: {error}", gif.display()),
+    }
+}
+
+
+/// Reloaded Evolution: deja `data/cache/ui/trainer_<n>.png` (primer fotograma de data/trainer/<n>.gif).
+pub fn nj_export_trainer(game_dir: &Path, n: i32) {
+    let out_dir = game_dir.join(CACHE_DIR);
+    let out = out_dir.join(format!("trainer_{n}.png"));
+    if out.is_file() {
+        return
+    }
+    let gif = game_dir.join("data").join("trainer").join(format!("{n}.gif"));
+    if !gif.is_file() {
+        eprintln!("[nj-equipo] no hay {}", gif.display());
+        return
+    }
+    let _ = fs::create_dir_all(&out_dir);
+    match first_gif_frame(&gif) {
+        Ok(image) => {
+            if let Err(error) = save_image(&out, image) {
+                eprintln!("[nj-equipo] {}: {error}", out.display());
+            }
+        },
+        Err(error) => eprintln!("[nj-equipo] {}: {error}", gif.display()),
+    }
+}
+
+
+/// Reloaded Evolution 7.3.15: numero de entrenador de cada skin 11-361 (tabla ValorTrainerTrucado).
+pub const NJ_SKIN_TRAINERS: [i32; 351] = [20,1,85,192,3017,3018,70,77,109,200,107,108,114,115,111,112,136,131,132,144,145,146,147,173,149,183,184,185,186,189,190,191,2,3,8,7,12,13,9,177,29,4,5,118,30,116,117,119,178,63,59,55,6,126,14,15,38,39,40,41,37,31,32,33,17,18,65,56,58,57,16,76,73,74,72,75,54,52,53,127,128,139,19,69,403,35,60,48,36,42,124,43,125,64,66,47,129,130,34,187,44,45,46,61,123,400,401,402,412,140,141,142,120,121,71,86,50,49,51,122,67,62,68,133,134,135,137,138,150,151,176,21,22,27,28,3052,84,2108,10,11,104,82,23,24,105,83,25,26,78,79,80,81,155,156,160,157,158,159,161,162,163,164,165,166,167,168,174,175,152,153,169,170,154,171,172,90,95,91,94,93,102,92,88,89,100,98,96,97,101,103,99,113,87,106,143,148,188,193,194,195,196,197,198,199,201,202,203,204,205,110,206,179,180,181,182,2001,2002,2003,2004,2005,2006,2007,2008,2009,2101,2102,2103,2104,2105,2106,2107,2201,2202,2203,2204,2205,2206,2207,2208,2301,2302,2303,2304,2305,2306,2307,2308,2309,2401,2402,2403,2404,2405,2406,2407,2408,2501,2502,2503,2504,2505,2506,2507,2508,2509,2510,2511,2512,2601,2602,2603,2604,2605,2606,2607,2608,2609,2701,2702,2703,2704,2705,2706,2707,2708,3021,3022,3023,3024,3001,3002,3003,3004,3005,3006,3007,3008,3009,3010,3011,3012,3013,3014,3015,3016,3019,3020,3025,3026,3027,3028,3029,3030,3031,3032,3033,3034,3035,3036,3037,3038,3039,3040,3041,3042,4001,4002,4003,4004,4005,4006,4007,4008,4009,4010,4011,4012,601,701,602,702,603,703,604,704,605,705,606,706,607,707];
+
+pub fn nj_trim(image: RgbaImage) -> RgbaImage {
+    let (w, h) = image.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0u32, 0u32);
+    for (x, y, px) in image.enumerate_pixels() {
+        if px[3] > 0 {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    if x1 < x0 || y1 < y0 {
+        return image
+    }
+    image::imageops::crop_imm(&image, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image()
+}
+
+/// Prepara (una vez, en segundo plano) las copias recortadas de las 361 skins.
+pub fn nj_skin_previews(game_dir: PathBuf) {
+    std::thread::spawn(move || {
+        let out_dir = game_dir.join(CACHE_DIR);
+        let _ = fs::create_dir_all(&out_dir);
+        let mark = out_dir.join("skins_v2.txt");
+        if !mark.is_file() {
+            for n in 11..=347 {
+                let _ = fs::remove_file(out_dir.join(format!("skin_{n}.png")));
+            }
+            let _ = fs::write(&mark, "2");
+        }
+        let mut made = 0;
+        let mut missing = Vec::new();
+        for n in 1..=361i32 {
+            let out = out_dir.join(format!("skin_{n}.png"));
+            if out.is_file() {
+                continue
+            }
+            let source = if n <= 10 {
+                let base = out_dir.join(format!("base_{n}.png"));
+                if !base.is_file() {
+                    continue
+                }
+                image::open(&base).map(|i| i.to_rgba8()).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))
+            } else {
+                let t = NJ_SKIN_TRAINERS[(n - 11) as usize];
+                let gif = game_dir.join("data").join("trainer").join(format!("{t}.gif"));
+                if !gif.is_file() {
+                    missing.push(n);
+                    continue
+                }
+                nj_still_gif_frame(&gif)
+            };
+            match source {
+                Ok(image) => {
+                    if save_image(&out, nj_trim(image)).is_ok() {
+                        made += 1;
+                    }
+                },
+                Err(error) => eprintln!("[nj-skin] skin {n}: {error}"),
+            }
+        }
+        eprintln!("[nj-skin] copias de skins hechas: {made}; sin dibujo: {missing:?}");
+    });
 }

@@ -6979,14 +6979,27 @@ impl Game {
         { eprintln!("[gml] no implementada: show_text"); Ok(Default::default()) }
     }
 
-    pub fn show_message(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        { eprintln!("[gml] no implementada: show_message"); Ok(Default::default()) }
+    pub fn show_message(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let text = args.get(0).map(|v| self.nj_dlg_str(v.repr().as_ref())).unwrap_or_default();
+        #[cfg(target_os = "android")]
+        {
+            self.nj_dialog(0, &text, "");
+        }
+        #[cfg(not(target_os = "android"))]
+        eprintln!("[gml] show_message: {text}");
+        Ok(Default::default())
     }
 
-    pub fn show_question(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        { eprintln!("[gml] no implementada: show_question"); Ok(Default::default()) }
+    pub fn show_question(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let text = args.get(0).map(|v| self.nj_dlg_str(v.repr().as_ref())).unwrap_or_default();
+        #[cfg(target_os = "android")]
+        let yes = self.nj_dialog(1, &text, "0") == "1";
+        #[cfg(not(target_os = "android"))]
+        let yes = {
+            eprintln!("[gml] show_question: {text}");
+            false
+        };
+        Ok(yes.into())
     }
 
     pub fn show_error(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -7103,9 +7116,35 @@ impl Game {
         { eprintln!("[gml] no implementada: draw_highscore"); Ok(Default::default()) }
     }
 
-    pub fn show_message_ext(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 4
-        { eprintln!("[gml] no implementada: show_message_ext"); Ok(Default::default()) }
+    pub fn show_message_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
+        // 7.3.35: puerta del panel de Herramientas: (texto, tipo, valor por defecto, sin uso).
+        // El juego tiene guiones-trampa llamados show_message / get_integer / get_string /
+        // show_question, asi que el panel no puede usar esos nombres dentro de su exe.
+        let text = args.get(0).map(|v| self.nj_dlg_str(v.repr().as_ref())).unwrap_or_default();
+        let kind = args
+            .get(1)
+            .map(|v| self.nj_dlg_str(v.repr().as_ref()))
+            .unwrap_or_default()
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(0);
+        let default = args.get(2).map(|v| self.nj_dlg_str(v.repr().as_ref())).unwrap_or_default();
+        #[cfg(target_os = "android")]
+        let answer = self.nj_dialog(kind, &text, &default);
+        #[cfg(not(target_os = "android"))]
+        let answer = {
+            eprintln!("[gml] show_message_ext: {text}");
+            default.clone()
+        };
+        match kind {
+            1 => Ok((answer == "1").into()),
+            2 => {
+                let number =
+                    answer.trim().parse::<f64>().ok().or_else(|| default.trim().parse::<f64>().ok()).unwrap_or(0.0);
+                Ok(number.round().into())
+            },
+            _ => Ok(gml::Value::Str(self.nj_dlg_bytes(&answer).into())),
+        }
     }
 
     pub fn message_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
@@ -7202,14 +7241,32 @@ impl Game {
         { eprintln!("[gml] no implementada: show_menu_pos"); Ok(Default::default()) }
     }
 
-    pub fn get_integer(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        { eprintln!("[gml] no implementada: get_integer"); Ok(Default::default()) }
+    pub fn get_integer(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let text = args.get(0).map(|v| self.nj_dlg_str(v.repr().as_ref())).unwrap_or_default();
+        let default = args.get(1).map(|v| self.nj_dlg_str(v.repr().as_ref())).unwrap_or_default();
+        #[cfg(target_os = "android")]
+        let answer = self.nj_dialog(2, &text, &default);
+        #[cfg(not(target_os = "android"))]
+        let answer = {
+            eprintln!("[gml] get_integer: {text}");
+            default.clone()
+        };
+        let number = answer.trim().parse::<f64>().ok().or_else(|| default.trim().parse::<f64>().ok()).unwrap_or(0.0);
+        Ok(number.round().into())
     }
 
-    pub fn get_string(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 2
-        { eprintln!("[gml] no implementada: get_string"); Ok(Default::default()) }
+    pub fn get_string(&mut self, args: &[Value]) -> gml::Result<Value> {
+        let text = args.get(0).map(|v| self.nj_dlg_str(v.repr().as_ref())).unwrap_or_default();
+        let default = args.get(1).map(|v| self.nj_dlg_str(v.repr().as_ref())).unwrap_or_default();
+        #[cfg(target_os = "android")]
+        let answer = self.nj_dialog(3, &text, &default);
+        #[cfg(not(target_os = "android"))]
+        let answer = {
+            eprintln!("[gml] get_string: {text}");
+            default.clone()
+        };
+        let bytes = self.nj_dlg_bytes(&answer);
+        Ok(gml::Value::Str(bytes.into()))
     }
 
     pub fn get_color(&mut self, _args: &[Value]) -> gml::Result<Value> {
@@ -8111,6 +8168,7 @@ impl Game {
 
     pub fn date_current_datetime(&self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
+        crate::reloaded_online::nj_note_time_use("date_current_datetime");
         Ok(self.clock.measure().into())
     }
 
@@ -8121,6 +8179,7 @@ impl Game {
 
     pub fn date_current_time(&self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
+        crate::reloaded_online::nj_note_time_use("date_current_time");
         Ok(self.clock.measure().time().into())
     }
 
@@ -9481,6 +9540,7 @@ impl Game {
 
     pub fn sound_replace(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (sound_id, fname, kind, preload) = expect_args!(args, [int, string, int, bool])?;
+        crate::game::nj_note_replace(sound_id, &fname, kind, preload);
         eprintln!("[snd] replace id={} fname={:?} kind={} preload={}", sound_id, fname, kind, preload);
         if let Some(sound) = self.assets.sounds.get_asset_mut(sound_id) {
             self.audio.stop_sound(sound_id);
@@ -9494,9 +9554,30 @@ impl Game {
             // the music outright.
             let path = file::to_path(&fname);
             let path_buf = std::path::PathBuf::from(path.as_ref());
+            let mut path_buf = path_buf;
             let data = match std::fs::read(&path_buf) {
                 Ok(b) => b.into_boxed_slice(),
-                Err(_) => return Ok(0.into()),
+                Err(_) => {
+                    // 7.3.20: grito de una forma especial que no existe -> grito del Pokemon base.
+                    let is_cry = path_buf.parent().and_then(|d| d.file_name()).map_or(false, |d| d.eq_ignore_ascii_case("grito"));
+                    let number = path_buf.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok());
+                    match (is_cry, number) {
+                        (true, Some(n)) if n > 100000 => {
+                            // como hace el juego: 2xxxxx / 15xxxx / 1xxxxx son formas del Pokemon base
+                            let base_id = if n > 200000 { n - 200000 } else if n > 150000 { n - 150000 } else { n - 100000 };
+                            let base = path_buf.with_file_name(format!("{:03}.wav", base_id));
+                            match std::fs::read(&base) {
+                                Ok(bytes) => {
+                                    eprintln!("[snd] falta el grito {n}.wav; uso {:03}.wav", base_id);
+                                    path_buf = base;
+                                    bytes.into_boxed_slice()
+                                },
+                                Err(_) => return Ok(0.into()),
+                            }
+                        },
+                        _ => return Ok(0.into()),
+                    }
+                },
             };
             sound.handle = match path_buf.extension().and_then(std::ffi::OsStr::to_str).map(|e| e.to_ascii_lowercase()).as_deref() {
                 Some("mid") | Some("midi") => match self.audio.add_midi(data, sound_id, 1.0, true) {

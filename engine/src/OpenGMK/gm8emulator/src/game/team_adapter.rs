@@ -210,7 +210,7 @@ impl TeamFile {
 
         let mut slots = Vec::with_capacity(PARTY_SIZE);
         for mon in &self.mons {
-            if mon.species == 0 {
+            if mon.species <= 0 {
                 // Empty slots have no semantic values. Canonicalize them
                 // instead of rejecting stale globals from the host party.
                 slots.push(empty_clean_slot());

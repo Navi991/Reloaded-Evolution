@@ -33,6 +33,82 @@ class GameRepository(private val root: File) {
     private val metaFile: File get() = File(root, "game.json")
     private val saveFolders = listOf("partidas", "equipos", "char_custom")
 
+    // ---- 7.3.40: partidas Original / Evolution ----
+    // Solo una de las dos esta "en uso" en game/data/partidas; la otra espera en la carpeta de la app.
+    // Con un mod encendido cuyo mod.ini diga id=evolution se usan las de Evolution; si no, las originales.
+    private fun njStore(mode: String) = File(root, "nj_partidas_" + mode)
+    private val njSeal: File get() = File(gameDir, "data/partidas/evolution.sello")
+    private fun njNote(text: String) { runCatching { logFile.appendText("[partidas] " + text + "\n") } }
+
+    private fun njModFamily(manifest: File): String = runCatching {
+        manifest.readLines().firstOrNull { it.substringBefore('=').trim().equals("id", ignoreCase = true) }
+            ?.substringAfter('=')?.trim()?.lowercase().orEmpty()
+    }.getOrDefault("")
+
+    fun njEvolutionActive(): Boolean =
+        modsEnabled() && mods().any { it.enabled && njModFamily(it.manifest) == "evolution" }
+
+    @Synchronized
+    fun njSyncSaves(): String {
+        if (!File(gameDir, "data").isDirectory) return "original"
+        val live = File(gameDir, "data/partidas")
+        val want = if (njEvolutionActive()) "evolution" else "original"
+        // Si las originales estan apartadas, lo que hay en uso es Evolution.
+        val cur = if (njStore("original").isDirectory) "evolution" else "original"
+        if (want != cur) {
+            val keep = njStore(cur)
+            if (keep.exists()) keep.renameTo(File(root, "nj_partidas_" + cur + "_" + System.currentTimeMillis()))
+            if (live.exists() && !live.renameTo(keep)) {
+                njNote("no pude apartar las partidas de " + cur + "; no se cambia nada")
+                return cur
+            }
+            val next = njStore(want)
+            if (!(next.isDirectory && next.renameTo(live))) live.mkdirs()
+            njNote("cambio de " + cur + " a " + want)
+        }
+        if (want == "evolution") runCatching { live.mkdirs(); if (!njSeal.isFile) njSeal.writeText("evolution\n") }
+        return want
+    }
+
+    private fun njCheckZip(zip: File) {
+        val mode = runCatching { njSyncSaves() }.getOrDefault("original")
+        var sealed = false
+        java.util.zip.ZipInputStream(zip.inputStream().buffered()).use { input ->
+            var entry = input.nextEntry
+            while (entry != null) {
+                if (entry.name.replace('\\', '/').endsWith("partidas/evolution.sello")) sealed = true
+                input.closeEntry()
+                entry = input.nextEntry
+            }
+        }
+        if (sealed && mode != "evolution") {
+            error("esta partida es de Evolution y no es compatible con el juego original. Enciende el mod para cargarla.")
+        }
+    }
+
+    /** Copia a Evolution las partidas originales de las ranuras que esten libres. Nunca pisa nada. */
+    fun njBringOriginal(): Result<Int> = runCatching {
+        if (njSyncSaves() != "evolution") error("Enciende el mod para usar Evolution.")
+        val from = njStore("original")
+        val live = File(gameDir, "data/partidas")
+        if (!from.isDirectory) error("No hay partidas originales guardadas.")
+        val slot = Regex("^reloaded(\\d+)[._].*$", RegexOption.IGNORE_CASE)
+        val extra = Regex("^nj_[a-z_]+?(\\d+)\\.txt$", RegexOption.IGNORE_CASE)
+        val busy = live.listFiles().orEmpty().mapNotNull { slot.find(it.name)?.groupValues?.get(1) }.toSet()
+        var saves = 0
+        from.listFiles().orEmpty().filter { it.isFile }.forEach { file ->
+            val n = (slot.find(file.name) ?: extra.find(file.name))?.groupValues?.get(1) ?: return@forEach
+            if (n in busy) return@forEach
+            val target = File(live, file.name)
+            if (target.exists() && slot.find(file.name) != null) return@forEach
+            file.copyTo(target, overwrite = true)
+            if (file.name.endsWith(".savc", true) && !file.name.contains("_bk", true)) saves++
+        }
+        if (saves == 0) error("No hay nada que traer: las ranuras de Evolution ya están ocupadas o no tienes partidas originales.")
+        njNote("traidas " + saves + " partidas originales a Evolution")
+        saves
+    }
+
     data class SaveSlot(
         val index: Int,
         val name: String?,
@@ -114,6 +190,7 @@ class GameRepository(private val root: File) {
             enabledFlag.delete()
             disabledFlag.writeText("1")
         }
+        runCatching { njSyncSaves() }
     }
 
     fun mods(): List<ModEntry> {
@@ -141,12 +218,24 @@ class GameRepository(private val root: File) {
             }
     }
 
+    /** 7.3.20: borra la carpeta del mod; el juego repone sus archivos originales al arrancar. */
+    fun deleteMod(id: String): Result<Unit> = runCatching {
+        val mods = File(gameDir, "mods")
+        val folder = File(mods, id)
+        require(folder.isDirectory && folder.parentFile == mods && !id.startsWith(".")) { "No encuentro el mod." }
+        if (!folder.deleteRecursively()) error("No pude borrar la carpeta del mod.")
+        File(gameDir, "navilan-mod-online.exe").delete()
+        runCatching { njSyncSaves() }
+        Unit
+    }
+
     fun setModEnabled(entry: ModEntry, enabled: Boolean) {
         val lines = entry.manifest.readLines().toMutableList()
         val index = lines.indexOfFirst { it.substringBefore('=').trim().equals("enabled", ignoreCase = true) }
         val value = if (enabled) "1" else "0"
         if (index >= 0) lines[index] = "enabled=$value" else lines.add("enabled=$value")
         entry.manifest.writeText(lines.joinToString("\n") + "\n")
+        runCatching { njSyncSaves() }
     }
 
     fun importMod(zip: File): Result<String> = runCatching {
@@ -175,10 +264,12 @@ class GameRepository(private val root: File) {
         destination.deleteRecursively()
         rootDir.copyRecursively(destination, overwrite = true)
         staging.deleteRecursively()
+        runCatching { njSyncSaves() }
         id
     }
 
     fun saveSlots(): List<SaveSlot> {
+        runCatching { njSyncSaves() }
         val folder = File(gameDir, "data/partidas")
         val pattern = Regex("^reloaded(\\d+)\\.[a-z]+$", RegexOption.IGNORE_CASE)
         val used = folder.listFiles().orEmpty()
@@ -197,6 +288,121 @@ class GameRepository(private val root: File) {
 
     fun slotArt(slot: SaveSlot): SlotArt = slotArt(slot.spriteId, slot.pkmnId)
 
+    /** 7.3.24: herramienta de sprites que trae el juego; el motor la abre si encuentra nj_tool.txt. */
+    private val toolPath = "data/pkmnbattle/_PROBANDO SPRITES.exe"
+    fun toolAvailable(): Boolean = File(gameDir, toolPath).isFile
+    fun requestTool() {
+        // 7.3.30: abre el probador de ataques, salvo que dentro se eligiera el modo sprites.
+        val toolMode = runCatching { File(gameDir, "nj_tool_mode.txt").readText().trim() }.getOrDefault("")
+        runCatching { File(gameDir, "nj_tool.txt").writeText(if (toolMode == "sprites") toolPath else "@combate") }
+    }
+
+    /** Reloaded Evolution: equipo (hasta 6) que el motor apunta en data/partidas/nj_equipo<N>.txt. */
+    fun partyArt(index: Int): List<String?> {
+        val file = File(gameDir, "data/partidas/nj_equipo$index.txt")
+        if (!file.isFile) return emptyList()
+        return runCatching {
+            file.readLines().mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }.take(6).map { id ->
+                pkmnImage(id)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Reloaded Evolution: dibujo grande del personaje (data/trainer/<n>.gif exportado a cache/ui). */
+    fun bigArt(index: Int): String? = runCatching {
+        val n = File(gameDir, "data/partidas/nj_entrenador$index.txt").readText().trim().toInt()
+        File(gameDir, "data/cache/ui/trainer_$n.png").takeIf { it.isFile && it.canRead() }?.absolutePath
+            ?: File(gameDir, "data/trainer/$n.gif").takeIf { it.isFile }?.absolutePath
+    }.getOrNull()
+
+    /** Imagen de un Pokemon: la copia de la app o, si no la hay, el .gif del juego. */
+    fun pkmnImage(id: Int): String? =
+        File(gameDir, "data/cache/ui/pkmn_$id.png").takeIf { it.isFile && it.canRead() }?.absolutePath
+            ?: File(gameDir, "data/pkmn/$id.gif").takeIf { it.isFile }?.absolutePath
+
+    /** Reloaded Evolution 7.3.12: skin de cada partida. */
+    /** La skin con la que esta guardada la partida: la que apunto el juego o, si no, la del .nfo. */
+    fun skinOf(slot: Int): Int? {
+        runCatching { File(gameDir, "data/partidas/nj_skin$slot.txt").readText().trim().toInt() }.getOrNull()?.let { return it }
+        // 7.3.18: hasta que el juego abra esta partida, la tarjeta no ensena skin.
+        if (true) return null
+        val sprite = runCatching {
+            File(gameDir, "data/partidas/reloaded$slot.nfo").readLines().filter { it.isNotBlank() }.getOrNull(4)?.trim()?.toInt()
+        }.getOrNull() ?: return null
+        val at = SPRITE_SKIN_KEYS.binarySearch(sprite)
+        return if (at >= 0) SPRITE_SKIN_VALUES[at] else null
+    }
+
+    /** 7.3.16: la peticion vive fuera de la carpeta del juego, asi reimportar no la borra. */
+    private fun pendingFile(slot: Int) = File(gameDir.parentFile ?: gameDir, "nj_skin_pedida$slot.txt")
+
+    private fun pendingFileOld(slot: Int) = File(gameDir, "data/partidas/nj_skin_pedida$slot.txt")
+
+    fun pendingSkin(slot: Int): Int? =
+        runCatching { pendingFile(slot).readText().trim().toInt() }.getOrNull()
+            ?: runCatching { pendingFileOld(slot).readText().trim().toInt() }.getOrNull()
+
+    fun requestSkin(slot: Int, skin: Int) {
+        runCatching {
+            val files = listOf(pendingFile(slot), pendingFileOld(slot))
+            if (skin == skinOf(slot)) {
+                files.forEach { it.delete() }
+                log("[skin] partida $slot: vuelve a su skin ($skin), sin peticion")
+            } else {
+                files.forEach { f -> runCatching { f.parentFile?.mkdirs(); f.writeText(skin.toString()) } }
+                log("[skin] partida $slot: pedida $skin -> " + files.joinToString { "${it.absolutePath} (${it.isFile})" })
+            }
+        }
+    }
+
+    fun skinAvailable(skin: Int): Boolean = skinPreview(skin) != null
+
+    /** Dibujo grande de la skin: los entrenadores (11-361) estan en data/trainer/<n>.gif. */
+    fun skinPreview(skin: Int): String? {
+        File(gameDir, "data/cache/ui/skin_$skin.png").takeIf { it.isFile }?.let { return it.absolutePath }
+        if (skin in 1..10) {
+            return File(gameDir, "data/cache/ui/base_$skin.png").takeIf { it.isFile }?.absolutePath
+        }
+        if (skin !in 11..361) return null
+        val n = SKIN_TRAINERS.getOrNull(skin - 11) ?: return null
+        val png = File(gameDir, "data/cache/ui/trainer_$n.png")
+        if (png.isFile) return png.absolutePath
+        return File(gameDir, "data/trainer/$n.gif").takeIf { it.isFile }?.absolutePath
+    }
+
+    /** Reloaded Evolution 7.3.11: Mundo Zibelan activado (navilan-zibelan.txt en la carpeta del juego). */
+    fun zibelanMode(): Boolean = runCatching { File(gameDir, "navilan-zibelan.txt").readText().trim() == "1" }.getOrDefault(false)
+
+    fun setZibelanMode(on: Boolean) {
+        runCatching {
+            val file = File(gameDir, "navilan-zibelan.txt")
+            if (on) file.writeText("1") else file.delete()
+        }
+    }
+
+    /** 0 = compatible (juego original y servidor responde), 1 = juego distinto, 2 = sin conexion. */
+    fun zibelanCheck(): Int {
+        var server = "64.177.48.215:5000"
+        runCatching {
+            val lines = File(gameDir, "mundo.txt").readLines().map { it.trim() }.filter { it.isNotEmpty() }
+            if (lines.size >= 2 && lines[1].toIntOrNull() != null) server = lines[0] + ":" + lines[1]
+        }
+        val host = server.substringBeforeLast(':')
+        val port = server.substringAfterLast(':').toIntOrNull() ?: 5000
+        val online = runCatching {
+            java.net.Socket().use { it.connect(java.net.InetSocketAddress(host, port), 3000) }
+            true
+        }.getOrDefault(false)
+        if (!online) return 2
+        val original = gameDir.listFiles()?.any { it.isFile && it.name.endsWith(".exe", true) && it.length() == 22493684L } == true
+        return if (original) 0 else 1
+    }
+
+    /** Reloaded Evolution: ultima partida que se tuvo abierta (data/partidas/nj_ultima.txt). */
+    fun lastSlot(): Int? = runCatching {
+        File(gameDir, "data/partidas/nj_ultima.txt").readText().trim().toIntOrNull()
+    }.getOrNull()
+
     fun slotArt(spriteId: Int?, pkmnId: Int?): SlotArt {
         fun art(name: String): String? {
             val file = File(gameDir, "data/cache/ui/$name")
@@ -204,7 +410,7 @@ class GameRepository(private val root: File) {
         }
         return SlotArt(
             portraitPath = spriteId?.let { art("prota_$it.png") },
-            pkmnPath = pkmnId?.let { art("pkmn_$it.png") },
+            pkmnPath = pkmnId?.let { pkmnImage(it) },
         )
     }
 
@@ -227,6 +433,11 @@ class GameRepository(private val root: File) {
                 file.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
+            if (njSeal.isFile) {
+                zip.putNextEntry(java.util.zip.ZipEntry("partidas/evolution.sello"))
+                zip.write("evolution\n".toByteArray())
+                zip.closeEntry()
+            }
         }
         out
     }
@@ -234,6 +445,7 @@ class GameRepository(private val root: File) {
     fun importSlot(zip: File, index: Int): Result<Int> = runCatching {
         val folder = File(gameDir, "data/partidas")
         if (!folder.isDirectory) error("Primero instala el juego.")
+        njCheckZip(zip)
         val numbered = Regex("^reloaded\\d+(\\.|_)(.*)$", RegexOption.IGNORE_CASE)
         var written = 0
         java.util.zip.ZipInputStream(zip.inputStream().buffered()).use { input ->
@@ -277,6 +489,7 @@ class GameRepository(private val root: File) {
     fun importSaves(zip: File): Result<Int> = runCatching {
         val data = File(gameDir, "data")
         if (!data.isDirectory) error("Primero instala el juego.")
+        njCheckZip(zip)
         var files = 0
         var saves = 0
         java.util.zip.ZipInputStream(zip.inputStream().buffered()).use { input ->
@@ -1144,3 +1357,10 @@ class GameRepository(private val root: File) {
         else -> "$bytes B"
     }
 }
+
+/** Numero de entrenador de cada skin 11-361 (tabla ValorTrainerTrucado del juego). */
+private val SKIN_TRAINERS = intArrayOf(20,1,85,192,3017,3018,70,77,109,200,107,108,114,115,111,112,136,131,132,144,145,146,147,173,149,183,184,185,186,189,190,191,2,3,8,7,12,13,9,177,29,4,5,118,30,116,117,119,178,63,59,55,6,126,14,15,38,39,40,41,37,31,32,33,17,18,65,56,58,57,16,76,73,74,72,75,54,52,53,127,128,139,19,69,403,35,60,48,36,42,124,43,125,64,66,47,129,130,34,187,44,45,46,61,123,400,401,402,412,140,141,142,120,121,71,86,50,49,51,122,67,62,68,133,134,135,137,138,150,151,176,21,22,27,28,3052,84,2108,10,11,104,82,23,24,105,83,25,26,78,79,80,81,155,156,160,157,158,159,161,162,163,164,165,166,167,168,174,175,152,153,169,170,154,171,172,90,95,91,94,93,102,92,88,89,100,98,96,97,101,103,99,113,87,106,143,148,188,193,194,195,196,197,198,199,201,202,203,204,205,110,206,179,180,181,182,2001,2002,2003,2004,2005,2006,2007,2008,2009,2101,2102,2103,2104,2105,2106,2107,2201,2202,2203,2204,2205,2206,2207,2208,2301,2302,2303,2304,2305,2306,2307,2308,2309,2401,2402,2403,2404,2405,2406,2407,2408,2501,2502,2503,2504,2505,2506,2507,2508,2509,2510,2511,2512,2601,2602,2603,2604,2605,2606,2607,2608,2609,2701,2702,2703,2704,2705,2706,2707,2708,3021,3022,3023,3024,3001,3002,3003,3004,3005,3006,3007,3008,3009,3010,3011,3012,3013,3014,3015,3016,3019,3020,3025,3026,3027,3028,3029,3030,3031,3032,3033,3034,3035,3036,3037,3038,3039,3040,3041,3042,4001,4002,4003,4004,4005,4006,4007,4008,4009,4010,4011,4012,601,701,602,702,603,703,604,704,605,705,606,706,607,707)
+
+/** Sprite de caminar (sprD del .nfo) -> skin 1-361. */
+private val SPRITE_SKIN_KEYS = intArrayOf(21,24,39,42,135,158,164,170,172,175,216,219,222,225,299,326,329,337,338,341,344,351,363,366,369,374,419,422,425,428,431,448,451,455,465,477,480,483,486,489,492,495,498,501,504,507,510,513,516,519,522,525,528,531,534,538,543,546,549,568,593,596,599,605,608,611,614,617,620,621,626,629,632,638,641,644,647,657,703,706,719,723,726,795,801,811,889,902,905,915,917,918,952,955,958,961,964,967,970,973,976,979,982,990,993,996,999,1002,1007,1008,1013,1014,1052,1144,1157,1160,1166,1169,1174,1179,1182,1183,1187,1190,1195,1243,1253,1264,1267,1272,1275,1278,1327,1331,1336,1339,1342,1345,1354,1359,1368,1371,1374,1377,1380,1383,1394,1395,1400,1421,1424,1429,1433,1434,1438,1440,1443,1446,1460,1476,1479,1483,1488,1491,1494,1497,1501,1503,1506,1511,1514,1515,1523,1525,1528,1530,1531,1532,1533,1552,1555,1558,1561,1564,1568,1571,1580,1583,1586,1589,1592,1595,1597,1600,1603,1606,1609,1614,1615,1618,1621,1624,1627,1630,1633,1636,1639,1642,1645,1651,1654,1657,1660,1663,1666,1669,1672,1678,1681,1684,1687,1690,1712,1914,1938,1947,1950,1968,1971,1974,1988,2005,2051,2081,2096,2102,2106,2108,2111,2114,2117,2120,2123,2126,2129,2132,2135,2138,2141,2144,2147,2160,2163,2166,2169,2172,2175,2178,2181,2184,2187,2190,2193,2196,2199,2205,2208,2211,2212,2217,2220,2223,2226,2229,2232,2235,2238,2241,2244,2293,2465,2468,2471,2474,2488,2497,2518,2555,2558,2561,2564,2565,2570,2573,2576,2579,2582,2585,2588,2591,2594,2597,2600,2603,2606,2684,2687,2690,2696,2702,2708,2714,2717,2720,2723,2726,2729,2733,2738,2741,2744,2745,2746,2747,2748,2749,2762,2765,2768,2771,2772,2773,2774,2904,2907,2910,2914,2916,2935,3029,3125,3127,3130,3133,3136,3293,3298,3695,3699,3702,3703,3719,3723,3725,3757,3791,3792,3793,3794,3809,3826)
+private val SPRITE_SKIN_VALUES = intArrayOf(1,2,5,6,7,12,43,53,52,49,63,44,46,45,3,149,150,47,48,65,66,81,75,76,93,11,143,153,154,157,158,144,145,4,8,228,51,72,55,73,74,109,96,99,71,67,68,69,70,100,102,111,112,113,106,98,127,128,129,105,87,89,88,62,80,79,61,97,60,114,132,94,104,131,133,17,125,159,152,156,161,160,162,147,18,233,262,148,300,313,315,317,203,193,194,186,188,192,190,189,187,197,198,303,196,201,195,199,191,200,151,155,307,204,118,254,299,316,296,297,298,230,234,266,314,9,10,22,21,19,15,16,351,350,349,348,353,352,355,354,357,356,359,358,361,360,319,318,320,227,231,232,226,229,236,235,249,252,220,25,26,146,202,24,23,267,275,276,268,269,270,271,273,274,277,321,324,323,322,85,83,84,86,82,116,117,237,238,239,240,241,278,242,243,244,245,246,247,248,250,251,253,255,256,258,257,259,260,261,263,264,265,301,302,304,305,306,308,309,310,311,312,272,64,95,92,101,78,77,142,54,108,107,130,29,28,56,57,58,123,124,115,103,90,91,134,135,136,27,137,138,279,280,281,282,283,287,285,284,286,325,326,327,328,329,337,338,339,340,341,342,343,344,345,346,347,120,121,122,205,30,31,32,33,334,206,126,35,139,140,179,180,183,288,289,290,291,292,293,294,295,330,331,332,333,50,59,222,223,224,225,141,163,164,166,167,168,165,169,170,171,172,173,174,175,176,181,182,184,185,34,177,178,36,37,38,39,13,110,207,40,41,42,335,14,336,119,208,209,211,210,212,213,214,20,215,216,217,218,219,221)

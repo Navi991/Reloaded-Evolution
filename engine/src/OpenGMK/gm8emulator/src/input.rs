@@ -1195,6 +1195,18 @@ impl Input {
         }
     }
 
+    /// NJ-Lan: fija una tecla para el frame de combate; pulsado/soltado se calculan contra el
+    /// estado del frame anterior del combate, no contra la pulsacion fisica.
+    pub fn nj_force_key(&mut self, key: u8, now: bool, before: bool) {
+        let index = key as usize;
+        if index >= self.button_state.len() {
+            return
+        }
+        self.button_state[index] = now;
+        self.button_state_press[index] = now && !before;
+        self.button_state_release[index] = !now && before;
+    }
+
     pub fn keyboard_key_press(&mut self, key: i32) {
         if let Ok(vk) = u8::try_from(key) {
             self.pending_input.push((vk, true));

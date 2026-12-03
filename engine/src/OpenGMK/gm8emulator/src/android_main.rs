@@ -1577,6 +1577,14 @@ pub fn android_entry(app: AndroidApp) {
             },
         };
 
+        crate::game::nj_new_session();
+        NJ_TOOL.store(false, std::sync::atomic::Ordering::Relaxed);
+        crate::game::nj_tool_set(None, 0);
+        let game_exe = match nj_tool_exe(&game_exe) {
+            Some(tool) => tool,
+            None => nj_mod_exe(&game_exe).unwrap_or(game_exe),
+        };
+        logf(&format!("exe usado: {}", game_exe.display()));
         crate::render::opengl::egl::log_stubbed_once();
         provision_soundfont(game_exe.parent().unwrap_or_else(|| std::path::Path::new("/")));
         logf(&format!("arrancando {}", game_exe.display()));
@@ -1587,6 +1595,7 @@ pub fn android_entry(app: AndroidApp) {
         });
         match outcome {
             Ok(code) => {
+                crate::game::nj_finish_exports();
                 logf(&format!("el emulador termino (codigo {}); se cierra la actividad", code));
                 // A non-zero exit before the first sound means the game never became ready; release
                 // the launcher's overlay instead of leaving it waiting for a timeout.
@@ -1618,7 +1627,7 @@ pub fn android_entry(app: AndroidApp) {
         }
         // The pump keeps running when the game thread is stuck, so it can also drive the no-audio
         // timeout; the first sound is picked up here as soon as the audio callback sets the flag.
-        crate::game_ready::poll(crate::game::audio::sound_started());
+        crate::game_ready::poll(crate::game::audio::sound_started() || nj_tool_ready());
         if resumed && surface_retry.elapsed() >= Duration::from_millis(100) {
             surface_retry = Instant::now();
             if let Some(window) = game_app.native_window() {
@@ -1991,4 +2000,145 @@ fn ensure_game_extracted() -> Result<PathBuf, String> {
     let exe = game_dir.join(exe.file_name().unwrap());
     logf(&format!("listo: {}", exe.display()));
     Ok(exe)
+}
+
+
+/// Reloaded Evolution 7.3.19: el .exe del primer mod activo que traiga uno (clave `exe=` del mod.ini).
+fn nj_mod_exe(original: &Path) -> Option<PathBuf> {
+    let game_dir = original.parent()?;
+    let mods = game_dir.join("mods");
+    let dest = game_dir.join("navilan-mod-online.exe");
+    let master = mods.join("enabled.flag").is_file() && !mods.join("disabled.flag").is_file();
+    if !master {
+        let _ = fs::remove_file(&dest);
+        if let Ok(mut guard) = crate::reloaded_online::NJ_MOD_NAME.lock() {
+            *guard = None;
+        }
+        return None
+    }
+    let mut dirs: Vec<PathBuf> = fs::read_dir(&mods).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.join("mod.ini").is_file()).collect();
+    dirs.sort();
+    let mut chosen: Option<(String, PathBuf)> = None;
+    for dir in dirs {
+        let text = fs::read_to_string(dir.join("mod.ini")).unwrap_or_default();
+        let mut enabled = true;
+        let mut exe = None;
+        let mut name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+            match k.as_str() {
+                "enabled" => enabled = !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"),
+                "exe" => exe = Some(v.to_string()),
+                "name" => name = v.to_string(),
+                _ => {},
+            }
+        }
+        let Some(exe) = exe.filter(|_| enabled) else { continue };
+        let path = dir.join(&exe);
+        if !path.is_file() {
+            logf(&format!("mod {name}: no esta su exe {exe}"));
+            continue
+        }
+        if let Some((other, _)) = &chosen {
+            logf(&format!("mod {name}: tambien trae exe; se usa solo el de {other}"));
+            continue
+        }
+        chosen = Some((name, path));
+    }
+    if let Ok(mut guard) = crate::reloaded_online::NJ_MOD_NAME.lock() {
+        *guard = chosen.as_ref().map(|(name, _)| name.clone());
+    }
+    let Some((name, path)) = chosen else {
+        let _ = fs::remove_file(&dest);
+        return None
+    };
+    match fs::copy(&path, &dest) {
+        Ok(_) => {
+            logf(&format!("mod {name}: el juego arranca con su exe ({})", path.display()));
+            Some(dest)
+        },
+        Err(error) => {
+            logf(&format!("mod {name}: no se pudo preparar su exe: {error}"));
+            None
+        },
+    }
+}
+
+
+/// 7.3.24: si el launcher dejo `nj_tool.txt`, se abre ese programa (una sola vez) en vez del juego.
+fn nj_tool_exe(original: &Path) -> Option<PathBuf> {
+    let game_dir = original.parent()?;
+    let marker = game_dir.join("nj_tool.txt");
+    let wanted = fs::read_to_string(&marker).ok()?;
+    let _ = fs::remove_file(&marker);
+    // 7.3.30: "@combate" = probador de ataques: se abre el juego (o el mod activo) en modo herramienta.
+    if wanted.trim() == "@combate" {
+        crate::game::nj_tool_set(Some(game_dir.to_string_lossy().into_owned()), 2);
+        logf("herramienta: probador de ataques sobre el juego");
+        return None
+    }
+    let tool = game_dir.join(wanted.trim());
+    if tool.is_file() {
+        NJ_TOOL.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::game::nj_tool_set(Some(game_dir.to_string_lossy().into_owned()), 1);
+        NJ_TOOL_FRAMES.store(0, std::sync::atomic::Ordering::Relaxed);
+        logf(&format!("herramienta: se abre {}", tool.display()));
+        Some(tool)
+    } else {
+        logf(&format!("herramienta: no existe {}", tool.display()));
+        None
+    }
+}
+
+/// 7.3.24: ventana de Android para show_message (0), show_question (1), get_integer (2) y
+/// get_string (3). Espera a que el jugador conteste y devuelve el texto ("1"/"0" en la pregunta).
+pub(crate) fn nj_dialog(kind: i32, text: &str, default: &str) -> String {
+    let mut answer = default.to_string();
+    {
+        let opening: String = text.chars().take(90).collect();
+        logf(&format!("dialogo {kind} abierto: {opening:?}"));
+    }
+    with_activity(|env, class| {
+        let jtext = env.new_string(text)?;
+        let jdef = env.new_string(default)?;
+        let result = env
+            .call_static_method(
+                class,
+                "njDialog",
+                "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                &[
+                    jni::objects::JValue::Int(kind),
+                    jni::objects::JValue::Object(&jtext),
+                    jni::objects::JValue::Object(&jdef),
+                ],
+            )?
+            .l()?;
+        if !result.is_null() {
+            let js = jni::objects::JString::from(result);
+            answer = env.get_string(&js)?.into();
+        }
+        Ok(())
+    });
+    let preview: String = text.chars().take(90).collect();
+    logf(&format!("dialogo {kind}: {preview:?} -> {answer:?}"));
+    answer
+}
+
+
+/// 7.3.25: una herramienta no suena al abrir; su pantalla de carga se quita al pintar.
+static NJ_TOOL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NJ_TOOL_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub(crate) fn nj_tool_ready() -> bool {
+    (NJ_TOOL.load(std::sync::atomic::Ordering::Relaxed)
+        && NJ_TOOL_FRAMES.load(std::sync::atomic::Ordering::Relaxed) >= 3)
+        || crate::game::nj_tool_listo()
+}
+
+pub(crate) fn nj_tool_painted() -> bool {
+    if !NJ_TOOL.load(std::sync::atomic::Ordering::Relaxed) {
+        return false
+    }
+    NJ_TOOL_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2
 }

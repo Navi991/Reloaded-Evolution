@@ -49,11 +49,11 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.klisee.reloaded"
+        applicationId = "com.navi991.reloadednjlan"
         minSdk = 26
         targetSdk = 36
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 73045
+        versionName = "7.3.45"
         ndk { abiFilters += buildAbis }
     }
 

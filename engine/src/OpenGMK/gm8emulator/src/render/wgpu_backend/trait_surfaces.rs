@@ -97,7 +97,7 @@ pub(crate) fn present(r: &mut RendererImpl, window_width: u32, window_height: u3
         {
             // Los controles táctiles que van sobre el juego necesitan saber dónde cayó la imagen.
             crate::touch_controls::set_viewport(rx, ry, rw, rh);
-            crate::game_ready::poll(crate::game::audio::sound_started());
+            crate::game_ready::poll(crate::game::audio::sound_started() || crate::android_main::nj_tool_painted());
         }
 
         let surface_texture = match r.surface.get_current_texture() {

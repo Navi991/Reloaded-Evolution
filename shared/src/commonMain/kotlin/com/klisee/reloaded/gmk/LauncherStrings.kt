@@ -53,8 +53,8 @@ data class LauncherStrings(
 
 private val Spanish = LauncherStrings(
     welcomeTo = "BIENVENIDO A",
-    brandTitle = "RELOADED OPENGMK",
-    welcomeSubtitle = "Launcher no oficial para Pokémon Reloaded hecho por Klisee para la comunidad.",
+    brandTitle = "RELOADED EVOLUTION",
+    welcomeSubtitle = "Cliente fan de Pokémon Reloaded, con LAN y combates entre amigos. Por Navilan.",
     continueLabel = "Continuar",
     nextStep = "Continuar",
     stepOf = { step, total -> "Paso $step de $total" },
@@ -96,8 +96,8 @@ private val Spanish = LauncherStrings(
 
 private val English = LauncherStrings(
     welcomeTo = "WELCOME TO",
-    brandTitle = "RELOADED OPENGMK",
-    welcomeSubtitle = "Unofficial launcher for Pokémon Reloaded, made by Klisee for the community.",
+    brandTitle = "RELOADED EVOLUTION",
+    welcomeSubtitle = "Fan client for Pokémon Reloaded, with LAN and battles between friends. By Navilan.",
     continueLabel = "Continue",
     nextStep = "Continue",
     stepOf = { step, total -> "Step $step of $total" },

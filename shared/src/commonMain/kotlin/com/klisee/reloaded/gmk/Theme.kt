@@ -74,7 +74,7 @@ fun ReloadedTheme(
         "dark" -> true
         else -> systemPrefersDark() ?: isSystemInDarkTheme()
     }
-    val scheme = colorSchemeOverride ?: if (liquid) liquidGlassScheme(dark) else platformColorScheme(dark)
+    val scheme = colorSchemeOverride ?: if (liquid) liquidGlassScheme(dark) else evolutionScheme()
     CompositionLocalProvider(LocalLiquidGlass provides liquid) {
         MaterialTheme(
             colorScheme = scheme,
@@ -193,3 +193,34 @@ fun LiquidGlassBackground() {
         )
     }
 }
+
+
+/** Reloaded Evolution: tema azul noche con cian, amarillo y violeta. */
+internal fun evolutionScheme(): ColorScheme = darkColorScheme(
+    primary = Color(0xFF7FE3FF),
+    onPrimary = Color(0xFF04121F),
+    primaryContainer = Color(0xFF0E3A52),
+    onPrimaryContainer = Color(0xFFD6F6FF),
+    secondary = Color(0xFFFDE047),
+    onSecondary = Color(0xFF2A2000),
+    secondaryContainer = Color(0xFF3A3210),
+    onSecondaryContainer = Color(0xFFFFF4B8),
+    tertiary = Color(0xFFC084FC),
+    onTertiary = Color(0xFF1E0B36),
+    tertiaryContainer = Color(0xFF3B1F5C),
+    onTertiaryContainer = Color(0xFFF1E1FF),
+    background = Color(0xFF070B16),
+    onBackground = Color(0xFFE8EDF8),
+    surface = Color(0xFF070B16),
+    onSurface = Color(0xFFE8EDF8),
+    surfaceVariant = Color(0xFF1A2236),
+    onSurfaceVariant = Color(0xFF9AA6BF),
+    surfaceContainerLowest = Color(0xFF05080F),
+    surfaceContainerLow = Color(0xFF0C1222),
+    surfaceContainer = Color(0xFF101829),
+    surfaceContainerHigh = Color(0xFF151E32),
+    surfaceContainerHighest = Color(0xFF1B263D),
+    outline = Color(0xFF3A4766),
+    outlineVariant = Color(0xFF222C44),
+    error = Color(0xFFFF8A8A),
+)

@@ -89,7 +89,7 @@ use std::process::{Command, Stdio};
 
 /// One-shot native notice shown after the first successful world connection.
 pub const ONLINE_CONNECTED_NOTICE: &str =
-    "Conectado al mundo online! Veras a los demas jugadores que esten en tu mismo mapa. Con G ves quien esta conectado y donde.";
+    "Entraste a la partida LAN! Veras a los demas jugadores de tu mapa. Con G ves quien esta conectado y donde.";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum GameClock {
@@ -214,6 +214,10 @@ pub struct Game {
     pub interaction_target: Option<u64>,
     pub interaction_target_name: String,
     pub interaction_request: Option<(u64, String, String, String)>,
+    pub nj_lan_menu: Option<Vec<(String, String)>>,
+    pub nj_lan_sel: usize,
+    pub nj_reconnect: Option<usize>,
+    pub nj_trainer_walk: Option<(i32, i32)>,
     pub interaction_response: Option<(String, bool)>,
     pub interaction_pending_kind: Option<String>,
     pub online_notice_open: bool,
@@ -525,6 +529,7 @@ impl Game {
         play_type: PlayType,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         // Parse file path
+        crate::reloaded_online::nj_init_version(&file_path);
         let mut file_path2 = file_path.clone();
         file_path2.pop();
         // Game Maker doesn't change working directory on load but doing it anyway makes life easier
@@ -1576,6 +1581,10 @@ impl Game {
             interaction_target: None,
             interaction_target_name: String::new(),
             interaction_request: None,
+            nj_lan_menu: None,
+            nj_lan_sel: 0,
+            nj_reconnect: None,
+            nj_trainer_walk: None,
             interaction_response: None,
             interaction_pending_kind: None,
             online_notice_open: false,
@@ -1831,6 +1840,65 @@ impl Game {
             // `present` scales each room into it. Resizing it whenever a room's view changes makes
             // the display jump around (and on Android it left the game rendered tiny in a corner).
         }
+    }
+
+    /// 7.3.25: el texto de las ventanas (show_message, get_integer...) viene en Windows-1252.
+    pub fn nj_dlg_str(&self, bytes: &[u8]) -> std::string::String {
+        match self.gm_version {
+            Version::GameMaker8_0 => encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned(),
+            Version::GameMaker8_1 => std::string::String::from_utf8_lossy(bytes).into_owned(),
+        }
+    }
+
+    pub fn nj_dlg_bytes(&self, text: &str) -> Vec<u8> {
+        match self.gm_version {
+            Version::GameMaker8_0 => encoding_rs::WINDOWS_1252.encode(text).0.into_owned(),
+            Version::GameMaker8_1 => text.as_bytes().to_vec(),
+        }
+    }
+
+    /// 7.3.25: tras la ventana se suelta raton y teclado, como hace Game Maker; si no, el toque
+    /// que la abrio sigue "pulsado" y el boton la vuelve a abrir.
+    #[cfg(target_os = "android")]
+    pub fn nj_dialog(&mut self, kind: i32, text: &str, default: &str) -> std::string::String {
+        // 7.3.26: titulo aparte ("Titulo||texto") y Cancelar en las ventanas del panel (numero con
+        // valor por defecto negativo): al cancelar llega vacio y get_integer devuelve ese negativo.
+        // 7.3.30: "@modo@x" guarda el modo para la proxima vez (sin ventana); "@lista@" abre la lista.
+        if text == "@ver@" {
+            NJ_TOOL_LISTO.store(true, std::sync::atomic::Ordering::Relaxed);
+            return std::string::String::new()
+        }
+        if text == "@listo@" {
+            NJ_TOOL_LISTO.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::game::audio::nj_mute(false);
+            return std::string::String::new()
+        }
+        if let Some(mode) = text.strip_prefix("@modo@") {
+            if let Some(root) = NJ_TOOL_DIR.lock().ok().and_then(|dir| dir.clone()) {
+                let _ = std::fs::write(format!("{}/nj_tool_mode.txt", root.trim_end_matches('/')), mode.trim());
+            }
+            println!("[herramientas] modo guardado: {}", mode.trim());
+            return std::string::String::new()
+        }
+        let (kind, text) = match text.strip_prefix("@lista@") {
+            Some(rest) => (4, rest),
+            None => (kind, text),
+        };
+        let (title, body) = match text.split_once("||") {
+            Some((title, body)) => (title.to_string(), body.to_string()),
+            None => (nj_dialog_title(kind, text).to_string(), text.to_string()),
+        };
+        let cancellable = kind == 2 && default.trim_start().starts_with('-');
+        let shown = if cancellable { "" } else { default };
+        let answer = crate::android_main::nj_dialog(
+            if cancellable { kind + 10 } else { kind },
+            &format!("{title}||{body}"),
+            shown,
+        );
+        crate::android_main::clear_delayed_pointer();
+        self.input.mouse_clear_all();
+        self.input.keyboard_clear_all();
+        answer
     }
 
     pub fn decode_str<'a>(&self, string: &'a [u8]) -> Cow<'a, str> {
@@ -2480,6 +2548,168 @@ impl Game {
         }
     }
 
+    /// NJ-Lan: lee el Pokemon que el jugador tiene fuera (Pokemon1) para enviarlo en WPOS.
+    /// NJ-Lan: ENTR_SPR/TRAINER_SPR nunca deben apuntar a un sprite de caminar (X_D/_U/_R/_L),
+    /// porque ImportTrainer haria sprite_replace sobre el y lo convertiria en la imagen grande.
+    /// NJ-Lan: en combate LAN el reloj avanza por frames, igual en los dos moviles.
+    fn nj_battle_clock(&mut self, frame: u32) {
+        if crate::reloaded_online::nj_zibelan() {
+            return
+        }
+        let Ok(mut saved) = crate::reloaded_online::NJ_SAVED_CLOCK.lock() else { return };
+        if saved.is_none() {
+            let base: u128 = 1_767_268_800 * 1_000_000_000;
+            eprintln!("[nj-battle] reloj virtual del combate activado (empieza en 0, mediodia)");
+            *saved = Some((self.clock.clone(), base));
+        }
+        let base = saved.as_ref().map(|(_, base)| *base).unwrap_or(0);
+        let speed = u128::from(self.room.speed.max(1));
+        self.clock = GameClock::SpoofedNanos(base + u128::from(frame) * 1_000_000_000 / speed);
+    }
+
+    /// NJ-Lan: la pocion no haria nada (PS al maximo o debilitado).
+    fn nj_potion_useless(&self) -> bool {
+        if crate::reloaded_online::nj_zibelan() {
+            return false
+        }
+        let (ps, max, actual) = if self.battle_local_p1 {
+            (f3r::global::PS_1, f3r::global::MAX_PS_1, f3r::global::ACTUAL1)
+        } else {
+            (f3r::global::PS_2, f3r::global::MAX_PS_2, f3r::global::ACTUAL2)
+        };
+        let slot = self.global_real(actual, 0).max(0.0) as u32;
+        let hp = self.global_real(ps, slot);
+        let top = self.global_real(max, slot);
+        let useless = top > 0.0 && (hp >= top || hp <= 0.0);
+        if self.input.keyboard_check_pressed(input::Button::A as u8)
+            || self.input.keyboard_check_pressed(input::Button::I as u8)
+        {
+            eprintln!("[nj-battle] pocion: ps={hp} max={top} hueco={slot} p1={} inutil={useless}", self.battle_local_p1);
+        }
+        useless
+    }
+
+    fn nj_guard_trainer_sprites(&mut self) {
+        if !self.battle_sync_active {
+            if let Some((clock, _)) = crate::reloaded_online::NJ_SAVED_CLOCK.lock().ok().and_then(|mut guard| guard.take()) {
+                eprintln!("[nj-battle] reloj normal restaurado");
+                self.clock = clock;
+            }
+        }
+        for name in [f3r::global::ENTR_SPR, f3r::global::TRAINER_SPR] {
+            let value = self.global_real(name, 0) as i32;
+            if value <= 0 {
+                continue
+            }
+            let walking = match self.assets.sprites.get(value as usize) {
+                Some(Some(sprite)) => {
+                    let n: &[u8] = sprite.name.as_ref();
+                    n.len() > 2 && n[n.len() - 2] == b'_' && matches!(n[n.len() - 1], b'D' | b'U' | b'R' | b'L')
+                },
+                _ => false,
+            };
+            if walking {
+                eprintln!(
+                    "[nj-battle] {} apuntaba a {}; se suelta",
+                    std::string::String::from_utf8_lossy(name),
+                    self.nj_sprite_name(value)
+                );
+                let _ = self.variable_global_set(&[
+                    gml::Value::Str(gml::String::from(name)),
+                    gml::Value::Real(Real::from(-1.0)),
+                ]);
+            }
+        }
+    }
+
+    fn nj_sprite_name(&self, sprite: i32) -> std::string::String {
+        if sprite < 0 {
+            return format!("{sprite}")
+        }
+        match self.assets.sprites.get(sprite as usize) {
+            Some(Some(s)) => format!("{} ({}x{})", std::string::String::from_utf8_lossy(s.name.as_ref()), s.width, s.height),
+            _ => format!("{sprite}?"),
+        }
+    }
+
+    /// NJ-Lan: fuerza el sprite normal de cada entrenador durante el combate LAN.
+    fn nj_fix_trainers(&self) {
+        let Some((p1, p2)) = self.nj_trainer_walk else { return };
+        for (name, sprite) in [(&b"Trainer1"[..], p1), (&b"Trainer2"[..], p2)] {
+            if sprite <= 0 {
+                continue
+            }
+            let Some(object_index) = self.assets.objects.iter().position(|object| {
+                object.as_ref().map_or(false, |object| object.name.as_ref() == name)
+            }) else {
+                continue
+            };
+            let mut iter = self.room.instance_list.iter_by_identity(object_index as crate::types::ID);
+            while let Some(handle) = iter.next(&self.room.instance_list) {
+                let instance = self.room.instance_list.get(handle);
+                let current = instance.sprite_index.get();
+                if current != sprite {
+                    eprintln!(
+                        "[nj-battle] {} usaba {} -> {}",
+                        std::string::String::from_utf8_lossy(name),
+                        self.nj_sprite_name(current),
+                        self.nj_sprite_name(sprite)
+                    );
+                    instance.sprite_index.set(sprite);
+                }
+            }
+        }
+    }
+
+    fn nj_update_follower(&self) {
+        self.nj_fix_trainers();
+        let mut out: Option<std::string::String> = None;
+        let f_pkmn = self.compiler.find_field_id(b"pkmn");
+        let f_mira = self.compiler.find_field_id(b"mira");
+        for candidate in [&b"obj_pkmn_own"[..], &b"Pokemon1_Auto"[..], &b"Pokemon1"[..]] {
+            if out.is_some() { break; }
+            let pk_obj = self.assets.objects.iter().position(|object| {
+                object.as_ref().map(|object| {
+                    let name: &[u8] = object.name.as_ref();
+                    name == candidate
+                }).unwrap_or(false)
+            });
+            let (Some(pk_obj), Some(f_pkmn), Some(f_mira)) = (pk_obj, f_pkmn, f_mira) else { continue };
+            let list = &self.room.instance_list;
+            let player = list.iter_by_object(f3r::object::PLAYER).next(list);
+            let pokemon = list.iter_by_object(pk_obj as ID).next(list);
+            if let (Some(ph), Some(kh)) = (player, pokemon) {
+                let p = list.get(ph);
+                let k = list.get(kh);
+                if k.visible.get() {
+                    let fields = k.fields.borrow();
+                    let num = |id: usize| match fields.get(&id).and_then(|field| field.get(0)) {
+                        Some(crate::gml::Value::Real(value)) => Some(value.into_inner()),
+                        _ => None,
+                    };
+                    if let (Some(pkmn), Some(mira)) = (num(f_pkmn), num(f_mira)) {
+                        if pkmn > 0.0 {
+                            let dx = (k.x.get().into_inner() - p.x.get().into_inner()).round() as i64;
+                            let dy = (k.y.get().into_inner() - p.y.get().into_inner()).round() as i64;
+                            if dx.abs() < 400 && dy.abs() < 400 {
+                                let frame = k.image_index.get().floor().to_i32().max(0);
+                                // El juego voltea el dibujo con xscale=-1; el otro movil ya
+                                // elige el dibujo volteado por la direccion, asi que va sin signo.
+                                let xs = k.image_xscale.get().into_inner().abs();
+                                let ys = k.image_yscale.get().into_inner().abs();
+                                out = Some(format!(
+                                    "P,{},{},{},{},{},{},{}",
+                                    pkmn as i64, mira as i64, frame, dx, dy, xs, ys
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        crate::reloaded_online::nj_set_follower(out);
+    }
+
     /// Some number in a GML global, if the game has declared it.
     fn global_number(&self, name: &[u8], index: u32) -> Option<i32> {
         let field_id = self.compiler.find_field_id(name)?;
@@ -2615,10 +2845,8 @@ impl Game {
             return Ok(())
         }
 
-        if self.input.keyboard_check_pressed(input::Button::F3 as u8) {
-            eprintln!("[battle-test] F3");
-            let _ = self.start_test_battle();
-        }
+        self.nj_tool_tick();
+        // 7.3.8: F3 es del menu de trucos del juego; se quita el combate de prueba del motor.
 
         // TAB cycles the debug overlay, like Minecraft's F3. The game never reads TAB, so it is
         // free; it is only honoured in a normal play session so recordings and replays stay exact.
@@ -2941,7 +3169,7 @@ impl Game {
             self.renderer.present(self.window_inner_size.0, self.window_inner_size.1, self.scaling);
         }
 
-        self.reloaded_online.tick(&self.room, &self.assets);
+        self.nj_guard_trainer_sprites(); self.nj_update_follower(); self.reloaded_online.tick(&self.room, &self.assets);
 
         self.battle_sync_end_frame();
 
@@ -3274,16 +3502,32 @@ impl Game {
         false
     }
 
+    /// Reloaded Evolution 7.3.12: opciones del menu de modo de juego.
+    pub fn nj_menu_options(&self) -> Vec<&'static str> {
+        let dir = self.program_directory.decode_utf8().into_owned();
+        let zibelan = false && *NJ_ZIBELAN_CARD.get_or_init(|| {
+            std::fs::read_to_string(std::path::Path::new(&dir).join("navilan-zibelan.txt"))
+                .map(|text| text.trim() == "1")
+                .unwrap_or(false)
+        });
+        if zibelan {
+            vec!["Local", "Mundo Navilan", "Mundo Zibelan", "Cancelar"]
+        } else {
+            vec!["Local", "Mundo Navilan", "Cancelar"]
+        }
+    }
+
     fn online_menu_input(&mut self) {
-        let mut selection = self.online_menu_selection.min(2);
+        let count = self.nj_menu_options().len();
+        let mut selection = self.online_menu_selection.min(count - 1);
         let mut activate = false;
         let mut activate_mouse = false;
         let mut activate_key = false;
         if self.input.keyboard_check_pressed(input::Button::UpArrow as u8) {
-            selection = (selection + 2) % 3;
+            selection = (selection + count - 1) % count;
         }
         if self.input.keyboard_check_pressed(input::Button::DownArrow as u8) {
-            selection = (selection + 1) % 3;
+            selection = (selection + 1) % count;
         }
         if self.input.keyboard_check_pressed(input::Button::Return as u8)
             || self.input.keyboard_check_pressed(input::Button::Space as u8)
@@ -3292,13 +3536,13 @@ impl Game {
             activate_key = true;
         }
         if self.input.keyboard_check_pressed(input::Button::Escape as u8) {
-            selection = 2;
+            selection = count - 1;
             activate = true;
             activate_key = true;
         }
         if self.input.mouse_check_button_pressed(1) {
             let (x, y) = (self.input.mouse_x(), self.input.mouse_y());
-            for index in 0..3 {
+            for index in 0..count {
                 let (x1, y1, x2, y2) = self.online_menu_row(index);
                 if x >= x1 && x <= x2 && y >= y1 && y <= y2 {
                     selection = index;
@@ -3318,6 +3562,10 @@ impl Game {
         let from_main = self.online_menu_from_main;
         self.online_menu_from_main = false;
         eprintln!("[online-menu] activate selection={selection} from_main={from_main} mouse={activate_mouse} key={activate_key} room={}", self.room.id);
+        // 7.3.12: con 4 opciones, la 2 es Mundo Zibelan y la 3 Cancelar.
+        let zibelan_choice = count == 4 && selection == 2;
+        NJ_ZIBELAN_CHOICE.store(zibelan_choice, std::sync::atomic::Ordering::Relaxed);
+        let selection = if zibelan_choice { 1 } else if selection == count - 1 { 99 } else { selection };
         match selection {
             0 => {
                 self.online_connect_pending = false;
@@ -3430,11 +3678,11 @@ impl Game {
         self.set_instance_number(handle, f3r::field::SP_CHAR2, 0.0);
         let _ = self.variable_global_set(&[
             gml::Value::Str(gml::String::from(f3r::global::ENTR_SPR)),
-            gml::Value::Real(Real::from(local_sprite as f64)),
+            gml::Value::Real(Real::from(-1.0)),
         ]);
         let _ = self.variable_global_set(&[
             gml::Value::Str(gml::String::from(f3r::global::TRAINER_SPR)),
-            gml::Value::Real(Real::from(local_sprite as f64)),
+            gml::Value::Real(Real::from(-1.0)),
         ]);
         // Test battle: use the local party on both sides.
         for index in 0..f3r::format::PARTY_SIZE {
@@ -3547,7 +3795,117 @@ impl Game {
     fn start_zibelan_world(&mut self) {
         let (trainer_id, sprite) = self.zibelan_identity();
         self.reloaded_online.set_world_identity(trainer_id, sprite);
+        crate::reloaded_online::nj_set_join_name(None);
+        {
+            let dir = self.program_directory.decode_utf8().into_owned();
+            let zibelan = NJ_ZIBELAN_CHOICE.load(std::sync::atomic::Ordering::Relaxed);
+            crate::reloaded_online::NJ_ZIBELAN.store(zibelan, std::sync::atomic::Ordering::Relaxed);
+            if zibelan {
+                let server = crate::reloaded_online::nj_zibelan_server(&dir);
+                crate::reloaded_online::NJ_LAN_AUTO.store(false, std::sync::atomic::Ordering::Relaxed);
+                eprintln!("[zibelan] Mundo Zibelan en {server}; funciones de Navilan apagadas");
+                self.reloaded_online.nj_set_server(server);
+                self.reloaded_online.start_zibelan();
+                return
+            }
+        }
+        let nj_auto = self.reloaded_online.nj_server_is_auto()
+            || crate::reloaded_online::NJ_LAN_AUTO.load(std::sync::atomic::Ordering::Relaxed);
+        if nj_auto {
+            crate::reloaded_online::NJ_LAN_AUTO.store(true, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("[nj-lan] buscando partidas en la red");
+            self.nj_lan_menu = Some(crate::reloaded_online::nj_discover(1500));
+            self.nj_lan_sel = 0;
+            self.interaction_menu_just_opened = true;
+            return
+        }
         self.reloaded_online.start_zibelan();
+    }
+
+    fn nj_host_lan(&mut self) {
+        crate::reloaded_online::nj_set_join_name(None);
+        self.reloaded_online.nj_set_server("0.0.0.0:7777".to_string());
+        self.reloaded_online.start_zibelan();
+        let ip = crate::reloaded_online::nj_local_ip();
+        eprintln!("[nj-lan] partida creada; IP {ip}:7777");
+        self.interaction_response = Some((
+            format!("Partida LAN creada.#Tu IP: {ip}:7777#Tus amigos te veran al buscar."),
+            true,
+        ));
+    }
+
+    fn nj_lan_options(&self) -> Vec<std::string::String> {
+        let mut options = Vec::new();
+        if let Some(found) = &self.nj_lan_menu {
+            for (_, name) in found.iter().take(2) {
+                options.push(format!("Partida de {name}"));
+            }
+        }
+        options.push("Buscar otra vez".to_string());
+        options.push("Crear mi partida".to_string());
+        options.push("Cancelar".to_string());
+        options
+    }
+
+    fn nj_lan_menu_input(&mut self) {
+        let count = self.nj_lan_options().len().max(1);
+        let mut selection = self.nj_lan_sel.min(count - 1);
+        let mut activate = false;
+        if self.input.keyboard_check_pressed(input::Button::UpArrow as u8) {
+            selection = (selection + count - 1) % count;
+        }
+        if self.input.keyboard_check_pressed(input::Button::DownArrow as u8) {
+            selection = (selection + 1) % count;
+        }
+        if self.input.keyboard_check_pressed(input::Button::Return as u8)
+            || self.input.keyboard_check_pressed(input::Button::Space as u8)
+            || self.input.keyboard_check_pressed(input::Button::Z as u8)
+        {
+            activate = true;
+        }
+        if self.input.keyboard_check_pressed(input::Button::Escape as u8)
+            || self.input.keyboard_check_pressed(input::Button::X as u8)
+        {
+            selection = count - 1;
+            activate = true;
+        }
+        let mouse = self.input.mouse_check_button_pressed(1);
+        if mouse {
+            let (x, y) = (self.input.mouse_x(), self.input.mouse_y());
+            for index in 0..count {
+                let (x1, y1, x2, y2) = self.interaction_row(2 + index);
+                if x >= x1 && x <= x2 && y >= y1 && y <= y2 {
+                    selection = index;
+                    activate = true;
+                    break
+                }
+            }
+        }
+        self.nj_lan_sel = selection;
+        if !activate {
+            return
+        }
+        let found = self.nj_lan_menu.clone().unwrap_or_default();
+        let shown = found.len().min(2);
+        if selection < shown {
+            let (addr, name) = found[selection].clone();
+            eprintln!("[nj-lan] uniendose a {name} en {addr}");
+            crate::reloaded_online::nj_set_join_name(Some(name.clone()));
+            self.nj_lan_menu = None;
+            self.reloaded_online.nj_set_server(addr);
+            self.reloaded_online.start_zibelan();
+        } else if selection == shown {
+            eprintln!("[nj-lan] buscando otra vez");
+            self.nj_lan_menu = Some(crate::reloaded_online::nj_discover(1500));
+            self.nj_lan_sel = 0;
+        } else if selection == shown + 1 {
+            self.nj_lan_menu = None;
+            self.nj_host_lan();
+        } else {
+            eprintln!("[nj-lan] menu LAN cancelado");
+            self.nj_lan_menu = None;
+        }
+        self.suppress_input_until_release(mouse, !mouse);
     }
 
     fn set_global_real(&mut self, name: &[u8], index: u32, value: f64) {
@@ -4204,6 +4562,20 @@ impl Game {
         }
 
         self.battle_snapshot = Some(online_snapshot::OnlineSnapshot::capture(self));
+        if let Ok(mut guard) = NJ_PRE_BATTLE_MUSIC.lock() {
+            *guard = Some(self.audio.nj_music());
+        }
+        {
+            let id = self.audio.nj_music().map(|m| m.0).unwrap_or(52);
+            let file = nj_map_file(id);
+            eprintln!("[nj-battle] musica del mapa antes del combate: {id} {:?}", file.as_ref().map(|f| f.0.clone()));
+            if let Ok(mut guard) = NJ_PRE_BATTLE_FILE.lock() {
+                *guard = file.map(|(f, k, p)| (id, f, k, p));
+            }
+        }
+        if let Ok(mut guard) = NJ_PRE_BATTLE_SOUNDS.lock() {
+            *guard = Some(self.audio.nj_sound_ids());
+        }
         save_guard::set_online_save_guard(true);
         self.reloaded_online.begin_battle();
     }
@@ -4219,6 +4591,30 @@ impl Game {
         match snapshot.restore(self) {
             Ok(()) => eprintln!("[online] batalla cerrada ({reason}); estado restaurado"),
             Err(error) => eprintln!("[online] no se pudo restaurar el estado ({reason}): {error}"),
+        }
+
+        // NJ-Lan: el estado se restaura sin pasar por el codigo del juego que cambia la musica,
+        // asi que se quita la del combate y vuelve la que sonaba antes.
+        let pre_music = NJ_PRE_BATTLE_MUSIC.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(pre) = pre_music {
+            // 7.3.8: la musica del combate no siempre queda registrada; se corta todo el sonido
+            // y vuelve la que sonaba antes del combate.
+            self.audio.stop_all();
+            let file = NJ_PRE_BATTLE_FILE.lock().ok().and_then(|mut guard| guard.take());
+            if let Some((id, fname, kind, preload)) = file {
+                // 7.3.10: el hueco tiene el archivo del combate; se vuelve a poner el del mapa.
+                eprintln!("[nj-battle] musica: se repone {fname} en {id}");
+                let _ = self.sound_replace(&[
+                    gml::Value::from(id),
+                    gml::Value::from(fname.as_str()),
+                    gml::Value::from(kind),
+                    gml::Value::from(preload),
+                ]);
+                let _ = self.sound_loop(&[gml::Value::from(id)]);
+            } else if let Some((id, _)) = pre {
+                let _ = self.sound_loop(&[gml::Value::from(id)]);
+            }
+            eprintln!("[nj-battle] musica: se corta la del combate y vuelve {:?}", pre.map(|m| m.0));
         }
 
         // The snapshot already contains the pre-battle room. Do not let a queued
@@ -4259,6 +4655,7 @@ impl Game {
         self.battle_desync = false;
         self.battle_room = None;
         self.battle_sync = None;
+        self.nj_trainer_walk = None;
         self.battle_key_restore.clear();
         self.battle_wait_since = None;
         self.battle_wait_sample = None;
@@ -4532,11 +4929,11 @@ impl Game {
         };
         let _ = self.variable_global_set(&[
             gml::Value::Str(gml::String::from(f3r::global::ENTR_SPR)),
-            gml::Value::Real(Real::from(p1_sprite as f64)),
+            gml::Value::Real(Real::from(-1.0)),
         ]);
         let _ = self.variable_global_set(&[
             gml::Value::Str(gml::String::from(f3r::global::TRAINER_SPR)),
-            gml::Value::Real(Real::from(p2_sprite as f64)),
+            gml::Value::Real(Real::from(-1.0)),
         ]);
         if !host {
             self.set_global_real(f3r::global::PROTA_INDEX, 0, f64::from(p1_header.prota_index));
@@ -4578,6 +4975,24 @@ impl Game {
         self.run_instance_script(handle, f3r::script::MULTIPLAYER_IMPORT_PLAYER_ONE)?;
         self.run_instance_script(handle, f3r::script::MULTIPLAYER_IMPORT_PLAYER_TWO)?;
         self.run_instance_script(handle, f3r::script::MULTIPLAYER_GO_BATTLE)?;
+        {
+            // NJ-Lan: cada entrenador con su sprite de caminar (sprR), nunca el retrato grande.
+            let own = self.global_real(b"sprR", 0) as i32;
+            let rival_index = if host { p2_spr_index } else { p1_spr_index };
+            let rival_fallback = if host { p2_sprite } else { p1_sprite };
+            let rival = self.sprite_from_index(handle, rival_index, rival_fallback);
+            let ok = |game: &Self, s: i32| s > 0 && game.assets.sprites.get(s as usize).map_or(false, |s| s.is_some());
+            let own = if ok(&*self, own) { own } else { rival_fallback };
+            let rival = if ok(&*self, rival) { rival } else { rival_fallback };
+            let pair = if host { (own, rival) } else { (rival, own) };
+            eprintln!(
+                "[nj-battle] entrenadores: p1={} p2={}",
+                self.nj_sprite_name(pair.0),
+                self.nj_sprite_name(pair.1)
+            );
+            self.nj_trainer_walk = Some(pair);
+            self.nj_fix_trainers();
+        }
         if !host {
             self.set_global_real(f3r::global::PROTA_INDEX, 0, original_prota);
             self.set_control_char2(original_char2);
@@ -4703,6 +5118,9 @@ impl Game {
         let mut mask = 0u32;
         for (key, bit) in keys {
             if self.input.keyboard_check(*key) {
+                if (*key == input::Button::A as u8 || *key == input::Button::I as u8) && self.nj_potion_useless() {
+                    continue
+                }
                 mask |= *bit;
             }
         }
@@ -4722,6 +5140,9 @@ impl Game {
 
     fn battle_sync_tick(&mut self) -> bool {
         if let Some(reason) = self.reloaded_online.take_battle_failure() {
+            if let Ok(mut guard) = NJ_BATTLE_ENDING.lock() {
+                *guard = None;
+            }
             if self.battle_snapshot.is_some() {
                 self.finish_online_battle_guard(&reason);
             } else {
@@ -4739,6 +5160,7 @@ impl Game {
         if self.battle_room.is_none() {
             self.battle_room = Some(self.room.id);
         } else if self.battle_room != Some(self.room.id) {
+            eprintln!("[nj-battle] cambio de sala {:?} -> {}; se cierra el combate", self.battle_room, self.room.id);
             if self.battle_snapshot.is_some() {
                 self.finish_online_battle_guard("fin de batalla");
             } else {
@@ -4815,6 +5237,9 @@ impl Game {
         let mut mask = 0u32;
         for (key, bit) in local_keys {
             if self.input.keyboard_check(*key) {
+                if (*key == input::Button::A as u8 || *key == input::Button::I as u8) && self.nj_potion_useless() {
+                    continue
+                }
                 mask |= *bit;
             }
         }
@@ -4916,10 +5341,26 @@ impl Game {
 
         if !self.battle_sync.as_ref().is_some_and(BattleSync::ready) {
             if self.battle_wait_since.is_none() {
+                static NJ_WAITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if NJ_WAITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40 {
+                    eprintln!(
+                        "[nj-battle] esperando al rival: frame={} sala={} cola={}",
+                        self.battle_sync.as_ref().map(|s| s.frame()).unwrap_or(0),
+                        self.room.id,
+                        self.battle_sync.as_ref().map(BattleSync::remote_queued).unwrap_or(0)
+                    );
+                }
                 self.battle_wait_since = Some(std::time::Instant::now());
                 self.battle_wait_sample = Some(self.battle_sample_local(local_keys));
             }
             let elapsed = self.battle_wait_since.map(|since| since.elapsed()).unwrap_or_default();
+            if elapsed >= std::time::Duration::from_millis(1500)
+                && self.battle_sync.as_ref().and_then(BattleSync::bye_frame).is_some()
+            {
+                eprintln!("[nj-battle] el rival abandono; se cierra el combate");
+                self.leave_online_battle("Tu rival ha abandonado el combate.");
+                return true
+            }
             match crate::battle_sync::wait_action(elapsed) {
                 crate::battle_sync::WaitAction::Timeout => {
                     // `NetConnectionLost` prefers a pending BYE over the socket text.
@@ -4943,7 +5384,7 @@ impl Game {
             }
             // Poll the socket while the gate is closed; the next engine frame will
             // drain whatever arrived here. `io_handle` in the GML loop does this.
-            self.reloaded_online.tick(&self.room, &self.assets);
+            self.nj_guard_trainer_sprites(); self.nj_update_follower(); self.reloaded_online.tick(&self.room, &self.assets);
             return false
         }
 
@@ -4965,6 +5406,11 @@ impl Game {
         };
         let queued = self.battle_sync.as_ref().map(BattleSync::remote_queued).unwrap_or(0);
         self.battle_diag.record_frame(&step, queued);
+        if let Some(sync) = self.battle_sync.as_ref() {
+            if sync.frame() % 60 == 0 {
+                eprintln!("[nj-battle] avanza frame={} cola={} sala={}", sync.frame(), queued, self.room.id);
+            }
+        }
         if step.leave {
             self.leave_online_battle("Tu rival ha abandonado el combate.");
             return true
@@ -5002,16 +5448,54 @@ impl Game {
             .iter()
             .map(|(key, _)| (*key, self.input.keyboard_check(*key)))
             .collect();
+        if crate::reloaded_online::nj_zibelan() {
+            for (key, bit) in local_keys {
+                self.input.set_key_state(*key, step.local_mask & *bit != 0);
+            }
+            for (key, bit) in remote_keys {
+                self.input.set_key_state(*key, step.remote_mask & *bit != 0);
+            }
+        } else {
+        let (nj_prev_local, nj_prev_remote) = if step.frame <= 1 {
+            (0, 0)
+        } else {
+            (
+                crate::reloaded_online::NJ_PREV_LOCAL.load(std::sync::atomic::Ordering::Relaxed),
+                crate::reloaded_online::NJ_PREV_REMOTE.load(std::sync::atomic::Ordering::Relaxed),
+            )
+        };
         for (key, bit) in local_keys {
-            self.input.set_key_state(*key, step.local_mask & *bit != 0);
+            self.input.nj_force_key(*key, step.local_mask & *bit != 0, nj_prev_local & *bit != 0);
         }
         for (key, bit) in remote_keys {
-            self.input.set_key_state(*key, step.remote_mask & *bit != 0);
+            self.input.nj_force_key(*key, step.remote_mask & *bit != 0, nj_prev_remote & *bit != 0);
+        }
+        crate::reloaded_online::NJ_PREV_LOCAL.store(step.local_mask, std::sync::atomic::Ordering::Relaxed);
+        crate::reloaded_online::NJ_PREV_REMOTE.store(step.remote_mask, std::sync::atomic::Ordering::Relaxed);
+        if step.frame == 1 {
+            eprintln!("[nj-battle] pulsaciones alineadas con el retraso del combate");
+        }
+        }
+        {
+            // NJ-Lan: los toques no viajan al rival; el juego no debe verlos durante el combate.
+            let held = [
+                self.input.keyboard_check(input::Button::MouseLeft as u8),
+                self.input.keyboard_check(input::Button::MouseRight as u8),
+                self.input.keyboard_check(input::Button::MouseMiddle as u8),
+            ];
+            if let Ok(mut slot) = NJ_MOUSE.lock() {
+                if slot.is_none() {
+                    *slot = Some((self.input.mouse_x(), self.input.mouse_y(), held));
+                }
+            }
+            self.input.mouse_clear_all();
+            self.input.mouse_move_to((-10000, -10000));
         }
 
         self.rand.set_seed(step.seed);
         self.battle_frame = step.frame;
         self.reloaded_online.set_battle_frame(step.frame);
+        self.nj_battle_clock(step.frame);
         if step.remote_ready {
             self.battle_remote_mask = step.remote_mask & crate::battle_sync::INPUT_MASK;
         }
@@ -5049,6 +5533,18 @@ impl Game {
         for (key, state) in std::mem::take(&mut self.battle_key_restore) {
             self.input.set_key_state(key, state);
         }
+        if let Some((mx, my, held)) = NJ_MOUSE.lock().ok().and_then(|mut slot| slot.take()) {
+            self.input.mouse_move_to((mx, my));
+            for (button, down) in [
+                (input::Button::MouseLeft as u8, held[0]),
+                (input::Button::MouseRight as u8, held[1]),
+                (input::Button::MouseMiddle as u8, held[2]),
+            ] {
+                if down {
+                    self.input.set_key_state(button, true);
+                }
+            }
+        }
         if !zibelan {
             self.battle_frame = self.battle_frame.wrapping_add(1);
             return
@@ -5061,6 +5557,7 @@ impl Game {
         if crate::battle_sync::is_checksum_frame(frame) {
             let checksum = self.battle_checksum();
             self.battle_local_checksum = checksum;
+            eprintln!("[nj-sync] f={frame} sum=0x{checksum:08x} {:?}", self.net_state());
             let desync = self
                 .battle_sync
                 .as_mut()
@@ -5156,6 +5653,10 @@ impl Game {
         self.reloaded_online.clear_peer_controls();
         self.reloaded_online.clear_peer_left();
         self.trade = Some(session);
+        if let Ok(mut start) = crate::reloaded_online::NJ_SESSION_START.lock() {
+            *start = Some(Instant::now());
+        }
+        self.suppress_input_until_release(true, true);
         self.interaction_menu_open = false;
         self.interaction_request = None;
         self.interaction_response = None;
@@ -5227,7 +5728,7 @@ impl Game {
         }
         // The interaction branch returns before the normal frame tick. Poll the socket here so
         // OFFER/OK/NO are processed while the trade panel is open.
-        self.reloaded_online.tick(&self.room, &self.assets);
+        self.nj_guard_trainer_sprites(); self.nj_update_follower(); self.reloaded_online.tick(&self.room, &self.assets);
         let Some(mut session) = self.trade.take() else { return };
         if !self.reloaded_online.is_ready() {
             self.cancel_trade(if session.is_gift() {
@@ -5566,6 +6067,16 @@ impl Game {
 
     fn trade_input(&mut self) {
         let Some(mut session) = self.trade.take() else { return };
+        let nj_recent = crate::reloaded_online::NJ_SESSION_START
+            .lock()
+            .ok()
+            .and_then(|guard| *guard)
+            .map(|start| start.elapsed() < Duration::from_millis(500))
+            .unwrap_or(false);
+        if nj_recent && !(self.battle_sync_active || self.battle_pending) {
+            self.trade = Some(session);
+            return
+        }
         if self.battle_sync_active || self.battle_pending {
             self.cancel_trade(if session.is_gift() {
                 "El combate interrumpio el regalo."
@@ -5787,6 +6298,8 @@ impl Game {
 
     fn interaction_any_open(&self) -> bool {
         self.trade.is_some()
+            || self.nj_lan_menu.is_some()
+            || self.nj_reconnect.is_some()
             || self.interaction_menu_open
             || self.interaction_request.is_some()
             || self.interaction_response.is_some()
@@ -5817,7 +6330,7 @@ impl Game {
         }
         if self.online_notice_open && self.trade.is_none() {
             // Keep the world stream alive while the native notice waits for Accept.
-            self.reloaded_online.tick(&self.room, &self.assets);
+            self.nj_guard_trainer_sprites(); self.nj_update_follower(); self.reloaded_online.tick(&self.room, &self.assets);
         }
         if self.battle_waiting_config && self.battle_pending_team.is_some() {
             if let Some(error) = self.reloaded_online.take_battle_config_error() {
@@ -5851,6 +6364,18 @@ impl Game {
                 return
             }
             if let Some(notice) = self.reloaded_online.take_notice() {
+                let lower = notice.message.to_lowercase();
+                if !crate::reloaded_online::NJ_HOSTING.load(std::sync::atomic::Ordering::Relaxed)
+                    && (lower.contains("conexi") || lower.contains("servidor"))
+                {
+                    eprintln!("[nj-lan] conexion con el host perdida: {}", notice.message);
+                    self.nj_reconnect = Some(0);
+                    self.interaction_menu_just_opened = true;
+                    if let Ok(mut opened) = crate::reloaded_online::NJ_RECONNECT_OPENED.lock() {
+                        *opened = Some(std::time::Instant::now());
+                    }
+                    return
+                }
                 self.interaction_response = Some((notice.message, false));
                 return
             }
@@ -5884,9 +6409,11 @@ impl Game {
             }
             self.interaction_response = Some((
                 if response.accept {
-                    format!("{} acepto la solicitud.", response.name)
+                    format!("{} aceptó la solicitud.", response.name)
+                } else if let Some(reason) = crate::reloaded_online::nj_take_reject_reason() {
+                    reason
                 } else {
-                    format!("{} rechazo la solicitud.", response.name)
+                    format!("{} rechazó la solicitud.", response.name)
                 },
                 response.accept,
             ));
@@ -5964,6 +6491,84 @@ impl Game {
     }
 
     fn interaction_input(&mut self) {
+        if let Some(current) = self.nj_reconnect {
+            if self.interaction_menu_just_opened {
+                self.interaction_menu_just_opened = false;
+                return
+            }
+            let recent = crate::reloaded_online::NJ_RECONNECT_OPENED
+                .lock()
+                .ok()
+                .and_then(|guard| *guard)
+                .map(|opened| opened.elapsed() < std::time::Duration::from_millis(600))
+                .unwrap_or(false);
+            if recent {
+                return
+            }
+            let mut selection = current.min(1);
+            let mut activate = false;
+            if self.input.keyboard_check_pressed(input::Button::UpArrow as u8) {
+                selection = 0;
+            }
+            if self.input.keyboard_check_pressed(input::Button::DownArrow as u8) {
+                selection = 1;
+            }
+            if self.input.keyboard_check_pressed(input::Button::Return as u8)
+                || self.input.keyboard_check_pressed(input::Button::Z as u8)
+            {
+                activate = true;
+            }
+            if self.input.keyboard_check_pressed(input::Button::Escape as u8)
+                || self.input.keyboard_check_pressed(input::Button::X as u8)
+            {
+                selection = 1;
+                activate = true;
+            }
+            let mouse = self.input.mouse_check_button_pressed(1);
+            if mouse {
+                let (mx, my) = (self.input.mouse_x(), self.input.mouse_y());
+                for index in 0..2 {
+                    let (x1, y1, x2, y2) = self.interaction_row(2 + index);
+                    if mx >= x1 && mx <= x2 && my >= y1 && my <= y2 {
+                        selection = index;
+                        activate = true;
+                        break
+                    }
+                }
+            }
+            self.nj_reconnect = Some(selection);
+            if activate {
+                self.nj_reconnect = None;
+                if selection == 0 {
+                    let tries = crate::reloaded_online::NJ_RECONNECT_TRIES
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        + 1;
+                    if !crate::reloaded_online::nj_zibelan() && (tries > 2 || !self.reloaded_online.nj_server_is_remote()) {
+                        eprintln!("[nj-lan] sin host al que volver; se buscan partidas");
+                        crate::reloaded_online::NJ_RECONNECT_TRIES.store(0, std::sync::atomic::Ordering::Relaxed);
+                        crate::reloaded_online::NJ_LAN_AUTO.store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.nj_lan_menu = Some(crate::reloaded_online::nj_discover(1500));
+                        self.nj_lan_sel = 0;
+                        self.interaction_menu_just_opened = true;
+                    } else {
+                        eprintln!("[nj-lan] reconectando con el host (intento {tries})");
+                        self.reloaded_online.start_zibelan();
+                    }
+                } else {
+                    eprintln!("[nj-lan] se sigue sin conexion");
+                }
+                self.suppress_input_until_release(mouse, !mouse);
+            }
+            return
+        }
+        if self.nj_lan_menu.is_some() {
+            if self.interaction_menu_just_opened {
+                self.interaction_menu_just_opened = false;
+                return
+            }
+            self.nj_lan_menu_input();
+            return
+        }
         if self.online_notice_open {
             self.online_notice_input();
             return
@@ -5991,10 +6596,13 @@ impl Game {
             }
             if self.input.keyboard_check_pressed(input::Button::Return as u8)
                 || self.input.keyboard_check_pressed(input::Button::Space as u8)
+                || self.input.keyboard_check_pressed(input::Button::Z as u8)
             {
                 activate = true;
             }
-            if self.input.keyboard_check_pressed(input::Button::Escape as u8) {
+            if self.input.keyboard_check_pressed(input::Button::Escape as u8)
+                || self.input.keyboard_check_pressed(input::Button::X as u8)
+            {
                 selection = 1;
                 activate = true;
             }
@@ -6058,10 +6666,13 @@ impl Game {
         }
         if self.input.keyboard_check_pressed(input::Button::Return as u8)
             || self.input.keyboard_check_pressed(input::Button::Space as u8)
+            || self.input.keyboard_check_pressed(input::Button::Z as u8)
         {
             activate = true;
         }
-        if self.input.keyboard_check_pressed(input::Button::Escape as u8) {
+        if self.input.keyboard_check_pressed(input::Button::Escape as u8)
+            || self.input.keyboard_check_pressed(input::Button::X as u8)
+        {
             selection = 3;
             activate = true;
         }
@@ -7757,6 +8368,1929 @@ mod battle_timing_tests {
                 measured.abs_diff(expected) <= Duration::from_millis(1),
                 "{step_fps} Hz frame 30 took {measured:?}"
             );
+        }
+    }
+}
+
+/// NJ-Lan: raton real guardado mientras el combate LAN simula un frame.
+static NJ_MOUSE: std::sync::Mutex<Option<(i32, i32, [bool; 3])>> = std::sync::Mutex::new(None);
+
+
+/// NJ-Lan: musica que sonaba justo antes del combate LAN.
+static NJ_PRE_BATTLE_MUSIC: std::sync::Mutex<Option<Option<(i32, bool)>>> = std::sync::Mutex::new(None);
+
+
+static NJ_PARTY_SEEN: std::sync::Mutex<Option<(i32, Option<std::time::SystemTime>)>> = std::sync::Mutex::new(None);
+static NJ_PARTY_TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static NJ_DEPTH_LOGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+impl Game {
+    /// Reloaded Evolution: al cargar y cada vez que se GUARDA (cambia el .nfo) apunta la partida,
+    /// su equipo y su personaje para el inicio de la app. Nunca durante un combate.
+    pub fn nj_party_tick(&mut self) {
+        let tick = NJ_PARTY_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        {
+            let lan = if self.battle_snapshot.is_some() { 1.0 } else { 0.0 };
+            if self.global_real(b"NJ_LAN", 0) != lan {
+                self.set_global_real(b"NJ_LAN", 0, lan);
+            }
+        }
+        self.nj_remote_rooms();
+        if tick % 120 == 60 {
+            self.nj_depth_cover();
+        }
+        {
+            let slot_now = self.global_num(f3r::global::SLOT, 0) as i32;
+            if slot_now > 0 {
+                self.nj_skin_tick(slot_now);
+            } else if let Ok(mut guard) = NJ_SKIN_STATE.lock() {
+                *guard = None;
+            }
+        }
+        self.nj_post_battle_watch(tick);
+        if tick % 60 == 30 && self.battle_snapshot.is_none() {
+            self.nj_export_base_skins();
+            if NJ_BASE_EXPORTED.load(std::sync::atomic::Ordering::Relaxed)
+                && !NJ_PREVIEWS_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                let dir = std::path::PathBuf::from(self.program_directory.decode_utf8().into_owned());
+                crate::ui_assets::nj_skin_previews(dir);
+            }
+        }
+        let nj_first = !NJ_PARTY_FIRST.load(std::sync::atomic::Ordering::Relaxed);
+        if (tick % 60 != 0 && !nj_first) || self.battle_snapshot.is_some() {
+            return
+        }
+        let slot = self.global_num(f3r::global::SLOT, 0) as i32;
+        if slot <= 0 {
+            return
+        }
+        let dir = std::path::PathBuf::from(self.program_directory.decode_utf8().into_owned());
+        let partidas = dir.join("data").join("partidas");
+        let nfo = partidas.join(format!("reloaded{slot}.nfo"));
+        let mtime = std::fs::metadata(&nfo).and_then(|m| m.modified()).ok();
+        self.nj_skin_tick(slot);
+        if self.local_player_handle().is_none() || self.global_num(f3r::global::PKMN1, 0) as i32 <= 0 {
+            return
+        }
+        if let Ok(mut seen) = NJ_PARTY_SEEN.lock() {
+            if *seen == Some((slot, mtime)) {
+                return
+            }
+            *seen = Some((slot, mtime));
+        }
+        let unsaved = NJ_SKIN_APPLIED.lock().ok().and_then(|g| *g).map_or(false, |(s, m)| s == slot && m == mtime);
+        if !unsaved {
+            // La skin actual, para que la app la muestre (1-10 personajes base, 11-361 entrenadores).
+            let prota = self.global_real(f3r::global::PROTA_INDEX, 0) as i32;
+            let skin = if prota >= 0 && prota < 10 { prota + 1 } else { 10 + self.player_char2_real().floor() as i32 };
+            let dir = std::path::PathBuf::from(self.program_directory.decode_utf8().into_owned());
+            let _ = std::fs::write(dir.join("data").join("partidas").join(format!("nj_skin{slot}.txt")), skin.to_string());
+        }
+        let party: Vec<i32> = (0..6)
+            .map(|i| self.global_num(f3r::global::PKMN1, i) as i32)
+            .filter(|id| *id > 0)
+            .collect();
+        let text = party.iter().map(|id| id.to_string()).collect::<Vec<_>>().join("\n");
+        let _ = std::fs::write(partidas.join(format!("nj_equipo{slot}.txt")), &text);
+        let _ = std::fs::write(partidas.join("nj_ultima.txt"), slot.to_string());
+        let mut nj_jobs: Vec<(bool, i32)> = party.iter().map(|id| (false, *id)).collect();
+        // Personaje grande: su numero sale del sprite de caminar (T146_R -> data/trainer/146.gif).
+        let spr = self.global_real(b"sprR", 0) as i32;
+        let trainer = self
+            .assets
+            .sprites
+            .get(spr.max(0) as usize)
+            .and_then(|s| s.as_ref())
+            .and_then(|s| {
+                let name = String::from_utf8_lossy(s.name.as_ref()).to_string();
+                name.strip_prefix('T')
+                    .map(|rest| rest.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+                    .and_then(|digits| digits.parse::<i32>().ok())
+            });
+        if let Some(n) = trainer {
+            let _ = std::fs::write(partidas.join(format!("nj_entrenador{slot}.txt")), n.to_string());
+            nj_jobs.push((true, n));
+        }
+        NJ_PARTY_FIRST.store(true, std::sync::atomic::Ordering::Relaxed);
+        {
+            let dir = dir.clone();
+            let handle = std::thread::spawn(move || {
+                for (is_trainer, n) in nj_jobs {
+                    if is_trainer {
+                        crate::ui_assets::nj_export_trainer(&dir, n);
+                    } else {
+                        crate::ui_assets::nj_export_pokemon(&dir, n);
+                    }
+                }
+            });
+            if let Ok(mut jobs) = NJ_EXPORTS.lock() {
+                jobs.push(handle);
+            }
+        }
+        eprintln!("[nj-equipo] partida {slot}: equipo {party:?} entrenador {trainer:?}");
+    }
+
+    /// Diagnostico: profundidad del otro jugador y de lo que tiene alrededor.
+    fn nj_depth_debug(&self) {
+        if NJ_DEPTH_LOGS.load(std::sync::atomic::Ordering::Relaxed) > 40 {
+            return
+        }
+        for (name, room, rx, ry, rdepth) in self.reloaded_online.nj_remote_debug() {
+            if room != self.room.id {
+                continue
+            }
+            NJ_DEPTH_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut near = Vec::new();
+            let mut iter = self.room.instance_list.iter_by_drawing();
+            while let Some(handle) = iter.next(&self.room.instance_list) {
+                let inst = self.room.instance_list.get(handle);
+                if !inst.visible.get() || inst.sprite_index.get() < 0 {
+                    continue
+                }
+                let x = inst.x.get().into_inner();
+                let y = inst.y.get().into_inner();
+                if (x - rx).abs() < 96.0 && (y - ry).abs() < 96.0 && inst.depth.get().into_inner() < rdepth {
+                    let obj = self
+                        .assets
+                        .objects
+                        .get_asset(inst.object_index.get())
+                        .map(|o| String::from_utf8_lossy(o.name.as_ref()).to_string())
+                        .unwrap_or_default();
+                    near.push(format!("{obj}(y={y:.0} d={:.2})", inst.depth.get().into_inner()));
+                    if near.len() >= 6 {
+                        break
+                    }
+                }
+            }
+            let mut tiles = Vec::new();
+            let mut titer = self.room.tile_list.iter_by_drawing();
+            while let Some(idx) = titer.next(&self.room.tile_list) {
+                let tile = self.room.tile_list.get(idx);
+                let tx = tile.x.get().into_inner();
+                let ty = tile.y.get().into_inner();
+                let tw = f64::from(tile.width.get());
+                let th = f64::from(tile.height.get());
+                let td = tile.depth.get().into_inner();
+                if td < rdepth && rx >= tx - 16.0 && rx <= tx + tw + 16.0 && ry >= ty && ry - 32.0 <= ty + th {
+                    tiles.push(format!("tile({tx:.0},{ty:.0} {tw:.0}x{th:.0} d={td:.0})"));
+                    if tiles.len() >= 6 {
+                        break
+                    }
+                }
+            }
+            eprintln!("[nj-prof] sala {room}: {name} x={rx:.0} y={ry:.0} d={rdepth:.2}; encima: {} | {}", near.join(", "), tiles.join(", "));
+        }
+    }
+}
+
+/// NJ-Lan: sonidos que ya sonaban antes del combate LAN.
+static NJ_PRE_BATTLE_SOUNDS: std::sync::Mutex<Option<Vec<i32>>> = std::sync::Mutex::new(None);
+
+/// NJ-Lan: desde cuando el juego esta en su pantalla final del combate (ya sin sincronizar).
+static NJ_BATTLE_ENDING: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static NJ_BALL_SPRITE: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+
+impl Game {
+    /// Reloaded Evolution: los jugadores ocupados (en combate) se quedan quietos en el mapa,
+    /// medio transparentes, con una Poke Ball del juego girando encima.
+    fn nj_draw_busy(&mut self) {
+        if crate::reloaded_online::nj_zibelan() {
+            return
+        }
+        let ghosts = self.reloaded_online.nj_busy_snapshot(self.room.id);
+        if ghosts.is_empty() {
+            return
+        }
+        let ball = *NJ_BALL_SPRITE.get_or_init(|| {
+            self.assets
+                .sprites
+                .iter()
+                .position(|s| s.as_ref().map_or(false, |s| AsRef::<[u8]>::as_ref(&s.name) == &b"spr_poke_ball"[..]))
+                .map(|i| i as i32)
+        });
+        let tick = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+            / 90) as i32;
+        for (sprite, frame, x, y, xs, ys) in ghosts {
+            let mut top = y - 24.0;
+            if let Some(spr) = self.assets.sprites.get_asset(sprite) {
+                top = y - f64::from(spr.origin_y) - 10.0;
+                if let Some(atlas) = spr.get_atlas_ref(frame) {
+                    self.renderer.draw_sprite(atlas, x, y, xs, ys, 0.0, 0xffffff, 0.55);
+                }
+            }
+            if let Some(ball) = ball {
+                if let Some(spr) = self.assets.sprites.get_asset(ball) {
+                    let count = spr.frames.len().max(1) as i32;
+                    if let Some(atlas) = spr.get_atlas_ref(tick.rem_euclid(count)) {
+                        self.renderer.draw_sprite(atlas, x, top, 1.0, 1.0, 0.0, 0xffffff, 1.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// NJ-Lan 7.3.10: ultimos archivos puestos en cada sonido con sound_replace (id -> [(archivo, tipo, precarga)]).
+static NJ_REPLACED: std::sync::Mutex<Option<std::collections::HashMap<i32, Vec<(String, i32, bool)>>>> = std::sync::Mutex::new(None);
+/// Archivo de la musica del mapa al empezar el combate LAN.
+static NJ_PRE_BATTLE_FILE: std::sync::Mutex<Option<(i32, String, i32, bool)>> = std::sync::Mutex::new(None);
+
+pub fn nj_note_replace(id: i32, fname: &str, kind: i32, preload: bool) {
+    if let Ok(mut guard) = NJ_REPLACED.lock() {
+        let list = guard.get_or_insert_with(std::collections::HashMap::new).entry(id).or_default();
+        list.push((fname.to_string(), kind, preload));
+        if list.len() > 4 {
+            list.remove(0);
+        }
+    }
+}
+
+/// El ultimo archivo de ese hueco que no sea de combate.
+fn nj_map_file(id: i32) -> Option<(String, i32, bool)> {
+    let guard = NJ_REPLACED.lock().ok()?;
+    let list = guard.as_ref()?.get(&id)?;
+    list.iter().rev().find(|(f, _, _)| !f.to_ascii_lowercase().contains("battle")).cloned()
+}
+
+static NJ_ZIBELAN_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static NJ_ZIBELAN_CHOICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl Game {
+    /// Reloaded Evolution 7.3.12: si la app pidio otra skin para esta partida, se pone igual que
+    /// el truco CARA del propio juego (sin preguntar) y se reinicia la sala. Solo en el mapa.
+    fn nj_skin_tick(&mut self, slot: i32) {
+        if self.battle_snapshot.is_some() || self.room.instance_list.count(f3r::object::PLAYER) == 0 {
+            if let Ok(mut guard) = NJ_SKIN_STABLE.lock() {
+                *guard = (-1, 0);
+            }
+            if self.battle_snapshot.is_none() {
+                if let Ok(mut guard) = NJ_SKIN_STATE.lock() {
+                    *guard = None;
+                }
+            }
+            return
+        }
+        let stable = match NJ_SKIN_STABLE.lock() {
+            Ok(mut guard) => {
+                if guard.0 == self.room.id {
+                    guard.1 = guard.1.saturating_add(1);
+                } else {
+                    *guard = (self.room.id, 0);
+                }
+                guard.1
+            },
+            Err(_) => 0,
+        };
+        if stable < 20 {
+            return
+        }
+        let retry = NJ_SKIN_RETRY.lock().ok().and_then(|guard| *guard);
+        if let Some((s, skin, tries)) = retry {
+            if s == slot && stable % 30 == 0 {
+                let character = if skin <= 10 { skin - 1 } else { 10 };
+                let custom = if skin <= 10 { 1 } else { skin - 10 };
+                let mut control = None;
+                let mut iter = self.room.instance_list.iter_by_drawing();
+                while let Some(handle) = iter.next(&self.room.instance_list) {
+                    if self.room.instance_list.get(handle).object_index.get() == f3r::object::CONTROL {
+                        control = Some(handle);
+                        break
+                    }
+                }
+                if let Some(control) = control {
+                    if let Ok(mut guard) = NJ_SKIN_RETRY.lock() {
+                        *guard = if tries >= 20 { None } else { Some((s, skin, tries + 1)) };
+                    }
+                    self.nj_apply_cara(slot, skin, character, custom, control);
+                }
+            }
+        }
+        let dir = std::path::PathBuf::from(self.program_directory.decode_utf8().into_owned());
+        let root = dir.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| dir.clone());
+        let mut path = root.join(format!("nj_skin_pedida{slot}.txt"));
+        let old = dir.join("data").join("partidas").join(format!("nj_skin_pedida{slot}.txt"));
+        if !path.is_file() && old.is_file() {
+            path = old.clone();
+        }
+        // Solo se mira el archivo una vez por partida cargada; luego, nada hasta ponerla.
+        let pending = match NJ_SKIN_STATE.lock() {
+            Ok(mut guard) => match *guard {
+                Some((s, p)) if s == slot => p,
+                _ => {
+                    let p = path.is_file();
+                    let what = std::fs::read_to_string(&path).map(|t| t.trim().to_string()).unwrap_or_default();
+                    if p {
+                        eprintln!("[nj-skin] partida {slot}: skin pedida {what} (mirado en {})", path.display());
+                    }
+                    *guard = Some((slot, p));
+                    p
+                },
+            },
+            Err(_) => false,
+        };
+        if !pending {
+            return
+        }
+        if let Ok(mut guard) = NJ_SKIN_STATE.lock() {
+            *guard = Some((slot, false));
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&old);
+        let Ok(skin) = text.trim().parse::<i32>() else { return };
+        if !(1..=361).contains(&skin) {
+            return
+        }
+        let (character, custom) = if skin <= 10 { (skin - 1, 1) } else { (10, skin - 10) };
+        let mut control = None;
+        let mut iter = self.room.instance_list.iter_by_drawing();
+        while let Some(handle) = iter.next(&self.room.instance_list) {
+            if self.room.instance_list.get(handle).object_index.get() == f3r::object::CONTROL {
+                control = Some(handle);
+                break
+            }
+        }
+        let Some(control) = control else {
+            eprintln!("[nj-skin] no hay Control; se reintenta");
+            if let Ok(mut guard) = NJ_SKIN_RETRY.lock() {
+                *guard = Some((slot, skin, 0));
+            }
+            return
+        };
+        self.nj_apply_cara(slot, skin, character, custom, control);
+    }
+}
+
+static NJ_REMOTE_ROOMS: std::sync::Mutex<Option<std::collections::HashMap<String, (i32, f64, f64)>>> = std::sync::Mutex::new(None);
+static NJ_COVER_LOGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+impl Game {
+    /// 7.3.13: apunta cuando el otro jugador cambia de sala y desde donde (puertas, edificios).
+    fn nj_remote_rooms(&mut self) {
+        let remotes = self.reloaded_online.nj_remote_debug();
+        let Ok(mut guard) = NJ_REMOTE_ROOMS.lock() else { return };
+        let map = guard.get_or_insert_with(std::collections::HashMap::new);
+        for (name, room, rx, ry, _) in remotes {
+            match map.get(&name).copied() {
+                Some((old, ox, oy)) if old != room => {
+                    eprintln!("[nj-sala] {name}: sala {old} (x={ox:.0} y={oy:.0}) -> sala {room} (x={rx:.0} y={ry:.0}); yo en sala {}", self.room.id);
+                },
+                None => eprintln!("[nj-sala] {name} aparece en sala {room} (x={rx:.0} y={ry:.0}); yo en sala {}", self.room.id),
+                _ => {},
+            }
+            map.insert(name, (room, rx, ry));
+        }
+    }
+
+    /// 7.3.13: lo que se dibuja ENCIMA del otro jugador y de verdad pisa su cuerpo (16x24 sobre los pies).
+    fn nj_depth_cover(&self) {
+        if NJ_COVER_LOGS.load(std::sync::atomic::Ordering::Relaxed) > 80 {
+            return
+        }
+        for (name, room, rx, ry, rdepth) in self.reloaded_online.nj_remote_debug() {
+            if room != self.room.id {
+                continue
+            }
+            let (bl, bt, br, bb) = (rx - 8.0, ry - 24.0, rx + 8.0, ry);
+            let mut cover = Vec::new();
+            let mut iter = self.room.instance_list.iter_by_drawing();
+            while let Some(handle) = iter.next(&self.room.instance_list) {
+                let inst = self.room.instance_list.get(handle);
+                if !inst.visible.get() || inst.sprite_index.get() < 0 {
+                    continue
+                }
+                let depth = inst.depth.get().into_inner();
+                if depth >= rdepth {
+                    continue
+                }
+                let Some(spr) = self.assets.sprites.get_asset(inst.sprite_index.get()) else { continue };
+                let xs = inst.image_xscale.get().into_inner();
+                let ys = inst.image_yscale.get().into_inner();
+                let x = inst.x.get().into_inner();
+                let y = inst.y.get().into_inner();
+                let l = x - f64::from(spr.origin_x) * xs;
+                let tp = y - f64::from(spr.origin_y) * ys;
+                let r = l + f64::from(spr.width) * xs;
+                let b = tp + f64::from(spr.height) * ys;
+                let (l, r) = if l <= r { (l, r) } else { (r, l) };
+                if r < bl || l > br || b < bt || tp > bb {
+                    continue
+                }
+                let obj = self
+                    .assets
+                    .objects
+                    .get_asset(inst.object_index.get())
+                    .map(|o| String::from_utf8_lossy(o.name.as_ref()).to_string())
+                    .unwrap_or_default();
+                let sname = String::from_utf8_lossy(spr.name.as_ref()).to_string();
+                cover.push(format!("{obj}[{sname}] y={y:.0} d={depth:.2} caja=({l:.0},{tp:.0})-({r:.0},{b:.0})"));
+                if cover.len() >= 5 {
+                    break
+                }
+            }
+            let mut tiles = Vec::new();
+            let mut titer = self.room.tile_list.iter_by_drawing();
+            while let Some(idx) = titer.next(&self.room.tile_list) {
+                let tile = self.room.tile_list.get(idx);
+                let td = tile.depth.get().into_inner();
+                if td >= rdepth || !tile.visible.get() {
+                    continue
+                }
+                let tx = tile.x.get().into_inner();
+                let ty = tile.y.get().into_inner();
+                let tw = f64::from(tile.width.get());
+                let th = f64::from(tile.height.get());
+                if tx + tw < bl || tx > br || ty + th < bt || ty > bb {
+                    continue
+                }
+                tiles.push(format!("tile({tx:.0},{ty:.0} {tw:.0}x{th:.0} d={td:.0})"));
+                if tiles.len() >= 4 {
+                    break
+                }
+            }
+            if cover.is_empty() && tiles.is_empty() {
+                continue
+            }
+            NJ_COVER_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            eprintln!(
+                "[nj-tapa] sala {room}: {name} pies=({rx:.0},{ry:.0}) d={rdepth:.2} | tapan: {} | tiles: {}",
+                cover.join("; "),
+                tiles.join("; ")
+            );
+        }
+    }
+}
+
+static NJ_SKIN_STATE: std::sync::Mutex<Option<(i32, bool)>> = std::sync::Mutex::new(None);
+static NJ_BASE_EXPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NJ_WAS_BATTLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NJ_POST_BATTLE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+impl Game {
+    /// 7.3.14: dibujos grandes de los 10 personajes principales para la tarjeta de la app
+    /// (data/cache/ui/base_1.png ... base_10.png). Una sola vez, en el mapa.
+    fn nj_export_base_skins(&self) {
+        if NJ_BASE_EXPORTED.load(std::sync::atomic::Ordering::Relaxed)
+            || self.room.instance_list.count(f3r::object::PLAYER) == 0
+        {
+            return
+        }
+        NJ_BASE_EXPORTED.store(true, std::sync::atomic::Ordering::Relaxed);
+        const BASE: [&[u8]; 10] = [
+            b"spr_Ash", b"spr_Gary", b"spr_Oro", b"spr_Kris", b"spr_Aura",
+            b"spr_Bruno1", b"spr_Maya", b"spr_Leon", b"spr_big_Kate", b"spr_big_Mark",
+        ];
+        const EXTRA: [(i32, &[u8]); 14] = [
+            (348, b"spr_GreyBig"), (349, b"spr_VioletteBig"), (350, b"spr_AlfredBig"), (351, b"spr_LuceroBig"),
+            (352, b"spr_KimBig"), (353, b"spr_SashaBig"), (354, b"spr_NadiaBig"), (355, b"spr_PeterBig"),
+            (356, b"spr_LilithBig"), (357, b"spr_ReigBig"), (358, b"spr_MontyBig"), (359, b"spr_MellinasBig"),
+            (360, b"spr_MoisesBig"), (361, b"spr_SegovienBig"),
+        ];
+        {
+            let dir = std::path::PathBuf::from(self.program_directory.decode_utf8().into_owned()).join("data").join("cache").join("ui");
+            let _ = std::fs::create_dir_all(&dir);
+            for (n, name) in EXTRA.iter() {
+                let out = dir.join(format!("skin_{n}.png"));
+                let Some(sprite) = self.assets.sprites.iter().flatten().find(|s| AsRef::<[u8]>::as_ref(&s.name) == *name) else {
+                    eprintln!("[nj-skin] no esta el sprite {}", String::from_utf8_lossy(name));
+                    continue
+                };
+                let Some(frame) = sprite.frames.first() else { continue };
+                let pixels = self.renderer.dump_sprite(frame.atlas_ref);
+                if pixels.len() != (frame.width * frame.height * 4) as usize || pixels.is_empty() {
+                    continue
+                }
+                if let Some(image) = image::RgbaImage::from_raw(frame.width, frame.height, pixels.to_vec()) {
+                    if crate::ui_assets::nj_trim(image).save(&out).is_ok() {
+                        eprintln!("[nj-skin] skin {n} sacada del juego ({})", String::from_utf8_lossy(name));
+                    }
+                }
+            }
+        }
+        let dir = std::path::PathBuf::from(self.program_directory.decode_utf8().into_owned()).join("data").join("cache").join("ui");
+        let _ = std::fs::create_dir_all(&dir);
+        for (k, name) in BASE.iter().enumerate() {
+            let out = dir.join(format!("base_{}.png", k + 1));
+            // 7.3.20: se rehace siempre (el .exe puede ser el de un mod); su miniatura tambien.
+            let _ = std::fs::remove_file(dir.join(format!("skin_{}.png", k + 1)));
+            let Some(sprite) = self.assets.sprites.iter().flatten().find(|s| AsRef::<[u8]>::as_ref(&s.name) == *name) else {
+                eprintln!("[nj-skin] no esta el sprite {}", String::from_utf8_lossy(name));
+                continue
+            };
+            let Some(frame) = sprite.frames.first() else { continue };
+            let pixels = self.renderer.dump_sprite(frame.atlas_ref);
+            if pixels.len() != (frame.width * frame.height * 4) as usize || pixels.is_empty() {
+                continue
+            }
+            if let Some(image) = image::RgbaImage::from_raw(frame.width, frame.height, pixels.to_vec()) {
+                match image.save(&out) {
+                    Ok(_) => eprintln!("[nj-skin] dibujo base {} guardado ({}x{})", k + 1, frame.width, frame.height),
+                    Err(error) => eprintln!("[nj-skin] {}: {error}", out.display()),
+                }
+            }
+        }
+    }
+
+    /// 7.3.14: como se dibuja el otro jugador justo antes y durante 30 s despues de un combate.
+    fn nj_post_battle_watch(&mut self, tick: u32) {
+        let in_battle = self.battle_snapshot.is_some();
+        let was = NJ_WAS_BATTLE.swap(in_battle, std::sync::atomic::Ordering::Relaxed);
+        let label = if !was && in_battle {
+            Some("antes del combate")
+        } else if was && !in_battle {
+            if let Ok(mut guard) = NJ_POST_BATTLE.lock() {
+                *guard = Some(std::time::Instant::now());
+            }
+            Some("al salir del combate")
+        } else {
+            None
+        };
+        let periodic = !in_battle
+            && tick % 60 == 30
+            && NJ_POST_BATTLE
+                .lock()
+                .ok()
+                .and_then(|guard| *guard)
+                .map_or(false, |t| t.elapsed() < std::time::Duration::from_secs(30));
+        if label.is_none() && !periodic {
+            return
+        }
+        let mut prota = String::new();
+        let mut iter = self.room.instance_list.iter_by_object(f3r::object::PLAYER);
+        if let Some(handle) = iter.next(&self.room.instance_list) {
+            let inst = self.room.instance_list.get(handle);
+            prota = format!(
+                "yo y={:.0} d={:.2} spr={}",
+                inst.y.get().into_inner(),
+                inst.depth.get().into_inner(),
+                inst.sprite_index.get()
+            );
+        }
+        for line in self.reloaded_online.nj_remote_sprite_debug(&self.assets) {
+            eprintln!("[nj-tras] {} sala {} {} | {}", label.unwrap_or("tras combate"), self.room.id, prota, line);
+        }
+    }
+}
+
+static NJ_PREVIEWS_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+static NJ_SKIN_STABLE: std::sync::Mutex<(i32, u32)> = std::sync::Mutex::new((-1, 0));
+
+/// Respuestas que el motor da solas a las preguntas del truco (texto o numero).
+pub static NJ_AUTO_ANSWERS: std::sync::Mutex<std::collections::VecDeque<(Option<String>, f64)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+static NJ_SKIN_RETRY: std::sync::Mutex<Option<(i32, i32, u32)>> = std::sync::Mutex::new(None);
+
+impl Game {
+    /// 7.3.18: lanza el truco CARA del propio juego (ExecuteCheat) contestando CARA, el personaje y
+    /// el entrenador. No cuenta como truco usado (se deja numcheats como estaba).
+    fn nj_apply_cara(&mut self, slot: i32, skin: i32, character: i32, custom: i32, control: usize) {
+        let cheats_before = self.global_real(b"numcheats", 0);
+        if let Ok(mut queue) = NJ_AUTO_ANSWERS.lock() {
+            queue.clear();
+            queue.push_back((Some("CARA".to_string()), 0.0));
+            queue.push_back((None, f64::from(character)));
+            if character == 10 {
+                queue.push_back((None, f64::from(custom)));
+            }
+        }
+        let result = self.run_instance_script(control, b"ExecuteCheat");
+        let left = NJ_AUTO_ANSWERS.lock().map(|mut q| {
+            let n = q.len();
+            q.clear();
+            n
+        }).unwrap_or(0);
+        self.set_global_real(b"numcheats", 0, cheats_before);
+        match result {
+            Err(error) => eprintln!("[nj-skin] el truco CARA dio error: {error:?}"),
+            Ok(_) if left == 0 => {
+                eprintln!("[nj-skin] partida {slot}: skin {skin} puesta con el truco CARA (personaje {character}, entrenador {custom})");
+                let dir = std::path::PathBuf::from(self.program_directory.decode_utf8().into_owned());
+                let nfo = dir.join("data").join("partidas").join(format!("reloaded{slot}.nfo"));
+                let mtime = std::fs::metadata(&nfo).and_then(|m| m.modified()).ok();
+                if let Ok(mut guard) = NJ_SKIN_APPLIED.lock() {
+                    *guard = Some((slot, mtime));
+                }
+                if let Ok(mut guard) = NJ_SKIN_RETRY.lock() {
+                    *guard = None;
+                }
+            },
+            Ok(_) => {
+                eprintln!("[nj-skin] el juego no dejo usar el truco ahora (faltan {left} respuestas); se reintenta");
+                if let Ok(mut guard) = NJ_SKIN_RETRY.lock() {
+                    if guard.map_or(true, |(s, k, _)| s != slot || k != skin) {
+                        *guard = Some((slot, skin, 0));
+                    }
+                }
+            },
+        }
+    }
+}
+
+static NJ_SKIN_APPLIED: std::sync::Mutex<Option<(i32, Option<std::time::SystemTime>)>> = std::sync::Mutex::new(None);
+
+
+/// 7.3.20: el proceso de la app sigue vivo entre partidas; al abrir el juego se empieza de cero.
+static NJ_PARTY_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NJ_EXPORTS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
+
+/// Al salir del juego: se acaban las imagenes que estuvieran a medio preparar.
+pub fn nj_finish_exports() {
+    let jobs: Vec<_> = NJ_EXPORTS.lock().map(|mut g| g.drain(..).collect()).unwrap_or_default();
+    for job in jobs {
+        let _ = job.join();
+    }
+}
+
+pub fn nj_new_session() {
+    use std::sync::atomic::Ordering::Relaxed;
+    NJ_PARTY_FIRST.store(false, Relaxed);
+    if let Ok(mut g) = NJ_SKIN_STATE.lock() { *g = None; }
+    if let Ok(mut g) = NJ_SKIN_STABLE.lock() { *g = (-1, 0); }
+    if let Ok(mut g) = NJ_SKIN_RETRY.lock() { *g = None; }
+    if let Ok(mut g) = NJ_SKIN_APPLIED.lock() { *g = None; }
+    if let Ok(mut g) = NJ_PARTY_SEEN.lock() { *g = None; }
+    if let Ok(mut g) = NJ_AUTO_ANSWERS.lock() { g.clear(); }
+    if let Ok(mut g) = NJ_POST_BATTLE.lock() { *g = None; }
+    NJ_WAS_BATTLE.store(false, Relaxed);
+    NJ_BASE_EXPORTED.store(false, Relaxed);
+    NJ_PREVIEWS_STARTED.store(false, Relaxed);
+    eprintln!("[nj-skin] juego abierto: estado de skins a cero");
+}
+
+
+// ===================== 7.3.26: Herramientas =====================
+// "Probar sprites" con las cajas de combate del juego de fondo y un panel propio. Todo el panel es
+// GML que el motor compila al abrir la herramienta: no se toca su .exe.
+
+/// Carpeta del juego mientras hay una herramienta abierta.
+pub static NJ_TOOL_DIR: std::sync::Mutex<Option<std::string::String>> = std::sync::Mutex::new(None);
+static NJ_TOOL_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 0 = sin preparar, 1 = en marcha, 2 = apagado (algo fallo; la herramienta sigue como venia).
+static NJ_TOOL_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+thread_local! {
+    static NJ_TOOL_CODE: RefCell<Option<[Rc<[Instruction]>; 3]>> = RefCell::new(None);
+}
+
+/// 7.3.30: 1 = probador de sprites (su propio exe), 2 = probador de ataques (sobre el juego o el mod).
+static NJ_TOOL_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn nj_tool_mode() -> u8 {
+    NJ_TOOL_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 7.3.32: el probador de ataques entra callado y con la pantalla de carga puesta hasta que el
+/// combate esta listo (el panel avisa con show_message("@listo@")).
+static NJ_TOOL_LISTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NJ_TOOL_BEAT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn nj_tool_listo() -> bool {
+    NJ_TOOL_LISTO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn nj_tool_set(dir: Option<std::string::String>, mode: u8) {
+    NJ_TOOL_LISTO.store(false, std::sync::atomic::Ordering::Relaxed);
+    NJ_TOOL_BEAT.store(0, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "android")]
+    crate::game::audio::nj_mute(dir.is_some() && mode == 2);
+    NJ_TOOL_MODE.store(if dir.is_some() { mode } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+    NJ_TOOL_ON.store(dir.is_some(), std::sync::atomic::Ordering::Relaxed);
+    NJ_TOOL_STATE.store(0, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut slot) = NJ_TOOL_DIR.lock() {
+        *slot = dir;
+    }
+}
+
+pub fn nj_tool_active() -> bool {
+    NJ_TOOL_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn nj_tool_running() -> bool {
+    nj_tool_active() && NJ_TOOL_STATE.load(std::sync::atomic::Ordering::Relaxed) == 1
+}
+
+/// Numeros de las cajas `N.gif` de una carpeta, en orden (no tienen por que ser seguidos).
+/// 7.3.29: solo cuentan las imagenes de arena (200 px de ancho o mas); los mosaicos de suelo no son
+/// cajas de combate. Con `dedupe` se saltan las que son el mismo archivo repetido con otro numero.
+fn nj_tool_list(dir: &str, sub: &str, dedupe: bool) -> Vec<i32> {
+    use std::io::Read;
+    let mut found: Vec<(i32, PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(format!("{dir}{sub}")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_gif = path.extension().and_then(|e| e.to_str()).map_or(false, |e| e.eq_ignore_ascii_case("gif"));
+            if !is_gif {
+                continue
+            }
+            let Some(number) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<i32>().ok()) else {
+                continue
+            };
+            if number < 0 {
+                continue
+            }
+            let mut header = [0u8; 10];
+            let Ok(mut file) = File::open(&path) else { continue };
+            if file.read_exact(&mut header).is_err() || &header[0..3] != b"GIF" {
+                continue
+            }
+            let width = u32::from(u16::from_le_bytes([header[6], header[7]]));
+            if width < 200 {
+                continue
+            }
+            found.push((number, path));
+        }
+    }
+    found.sort();
+    let mut numbers: Vec<i32> = Vec::new();
+    let mut seen: Vec<(usize, u64)> = Vec::new();
+    for (number, path) in found {
+        if numbers.contains(&number) {
+            continue
+        }
+        if dedupe {
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let mut hash: u64 = 1469598103934665603;
+            for byte in &bytes {
+                hash = (hash ^ u64::from(*byte)).wrapping_mul(1099511628211);
+            }
+            if seen.contains(&(bytes.len(), hash)) {
+                continue
+            }
+            seen.push((bytes.len(), hash));
+        }
+        numbers.push(number);
+    }
+    numbers.truncate(4000);
+    numbers
+}
+
+#[cfg(target_os = "android")]
+fn nj_dialog_title(kind: i32, text: &str) -> &'static str {
+    if text.starts_with("Introduce el nombre") {
+        "Probar sprite"
+    } else if text.starts_with("Introduce el n") {
+        "Probar Pokémon"
+    } else if text.starts_with("Sombra") {
+        "Sombra"
+    } else if text.starts_with("Velocidad") {
+        "Velocidad"
+    } else if text.contains("SALIR") {
+        "Salir"
+    } else if kind == 0 {
+        "Aviso"
+    } else {
+        "Herramientas"
+    }
+}
+
+const NJ_TOOL_INIT: &str = r#"global.NJ_DIR='{DIR}';
+global.NJ_N[0]={NT};
+global.NJ_N[1]={NR};
+global.NJ_MODE=1;
+if(global.NJ_N[1]<=0)global.NJ_MODE=0;
+global.NJ_BOX=1;
+global.NJ_STEP=1;
+global.NJ_BG=-1;
+global.NJ_PANEL=0;
+global.NJ_LOAD=1;
+global.NJ_OK=0;
+{LIST}if(global.NJ_N[0]+global.NJ_N[1]>0){tile_layer_hide(1000000);global.NJ_OK=1;}
+if(global.NJ_OK){
+with(obj_pared){instance_destroy();}
+var i;
+for(i=32;i<=288;i+=16){instance_create(64,i,obj_pared);instance_create(496,i,obj_pared);}
+for(i=64;i<=496;i+=16){instance_create(i,32,obj_pared);instance_create(i,288,obj_pared);}
+}
+with(obj_BotonVerde){x=-999;}
+with(obj_BotonAzul){x=-999;}
+with(obj_BotonRojo){x=-999;}
+with(obj_BotonAmarillo){x=-999;}
+with(obj_BotonBlanco){x=-999;}
+with(obj_PruebaSprite){x=-999;}
+with(obj_PruebaPKMN){x=-999;}
+with(CONTROL){visible=false;}
+"#;
+const NJ_TOOL_STEP: &str = r#"if(global.NJ_LOAD){
+global.NJ_LOAD=0;
+var f,m,w,h;
+m=global.NJ_N[global.NJ_MODE];
+if(m>0){
+if(global.NJ_BOX>m)global.NJ_BOX=1;
+if(global.NJ_BOX<1)global.NJ_BOX=m;
+f=global.NJ_DIR;
+if(global.NJ_MODE=1)f+='realistic/';else f+='traditional/';
+f+=string(global.NJ_L[global.NJ_MODE,global.NJ_BOX-1])+'.gif';
+if(file_exists(f)){
+if(global.NJ_BG<0)global.NJ_BG=background_add(f,0,0);
+else if(!background_exists(global.NJ_BG))global.NJ_BG=background_add(f,0,0);
+else background_replace(global.NJ_BG,f,0,0);
+if(global.NJ_BG>=0){
+w=max(1,background_get_width(global.NJ_BG));
+h=max(1,background_get_height(global.NJ_BG));
+background_index[0]=global.NJ_BG;
+background_visible[0]=1;
+background_y[0]=0;
+background_color=c_black;
+if(w>=room_width-32){
+background_x[0]=0;
+background_htiled[0]=0;
+background_vtiled[0]=0;
+background_xscale[0]=room_width/w;
+background_yscale[0]=room_height/h;
+}else{
+background_xscale[0]=1;
+background_yscale[0]=1;
+background_vtiled[0]=1;
+if(w>=200){
+background_x[0]=80;
+background_htiled[0]=0;
+}else{
+background_x[0]=0;
+background_htiled[0]=1;
+}
+}}}}}
+if(!mouse_check_button_pressed(mb_left))exit;
+var mx,my,hit,n;
+mx=mouse_x;my=mouse_y;hit=0;
+if(global.NJ_PANEL){
+hit=1;
+global.NJ_PANEL=0;
+if(mx>=116 && mx<=228 && my>=66 && my<=102){if(global.NJ_N[1-global.NJ_MODE]>0){global.NJ_MODE=1-global.NJ_MODE;global.NJ_BOX=1;global.NJ_LOAD=1;}}
+if(mx>=232 && mx<=344 && my>=66 && my<=102){if(show_question('Modo ataques||Se cierra y, al tocar Herramientas otra vez, abre el probador de ataques. ¿Cambiar?')){show_message('@modo@combate');game_end();}}
+if(mx>=348 && mx<=460 && my>=66 && my<=102){with(obj_PKMN){event_perform(9,86);}}
+if(mx>=116 && mx<=228 && my>=108 && my<=144){with(obj_PKMN){event_perform(9,67);}}
+if(mx>=232 && mx<=344 && my>=108 && my<=144){with(obj_PruebaPKMN){event_perform(9,106);}}
+if(mx>=348 && mx<=460 && my>=108 && my<=144){with(obj_PruebaPKMN){event_perform(9,111);}}
+if(mx>=116 && mx<=228 && my>=150 && my<=186){with(obj_PruebaPKMN){event_perform(9,109);}}
+if(mx>=232 && mx<=344 && my>=150 && my<=186){with(obj_PruebaPKMN){event_perform(9,107);}}
+if(mx>=348 && mx<=460 && my>=150 && my<=186){with(obj_PKMN){event_perform(9,65);}}
+if(mx>=116 && mx<=228 && my>=192 && my<=228){with(obj_PKMN){event_perform(9,83);}}
+if(mx>=232 && mx<=344 && my>=192 && my<=228){with(obj_PKMN){event_perform(9,73);}}
+if(mx>=348 && mx<=460 && my>=192 && my<=228){with(obj_PKMN){event_perform(9,79);}}
+if(mx>=116 && mx<=228 && my>=234 && my<=270){with(obj_PKMN){event_perform(9,80);}}
+if(mx>=232 && mx<=344 && my>=234 && my<=270){with(obj_PruebaSprite){event_perform(6,0);}}
+}else{
+if(mx>=3 && mx<=45 && my>=89 && my<=153){hit=1;if(global.NJ_OK){global.NJ_STEP=-1;global.NJ_BOX-=1;global.NJ_LOAD=1;}}
+if(mx>=531 && mx<=573 && my>=89 && my<=153){hit=1;if(global.NJ_OK){global.NJ_STEP=1;global.NJ_BOX+=1;global.NJ_LOAD=1;}}
+if(mx>=5 && mx<=103 && my>=1 && my<=31){hit=1;if(global.NJ_OK){n=get_integer('Caja de combate||Escribe el número de caja#De 1 a '+string(global.NJ_N[global.NJ_MODE]),-1);if(n>=1){global.NJ_BOX=min(n,global.NJ_N[global.NJ_MODE]);global.NJ_STEP=1;global.NJ_LOAD=1;}}}
+if(mx>=379 && mx<=443 && my>=1 && my<=31){hit=1;n=get_integer('Probar Pokémon||Escribe el número del Pokémon#Ejemplos: 3 · 24 · 423 · 1323',-1);if(n>=1){with(obj_PruebaPKMN){PK=n;alarm[1]=1;}}}
+if(mx>=441 && mx<=527 && my>=1 && my<=31){hit=1;global.NJ_PANEL=1;}
+if(mx>=525 && mx<=571 && my>=1 && my<=31){hit=1;if(show_question('Salir||¿Quieres salir de Herramientas?'))game_end();}
+}
+if(hit){mouse_clear(mb_left);}
+"#;
+const NJ_TOOL_DRAW: &str = r#"draw_set_font(-1);draw_set_halign(fa_center);draw_set_valign(fa_middle);
+if(global.NJ_OK){
+draw_set_alpha(0.8);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(8,4,100,28,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(8,4,100,28,true);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(54,16,'Caja '+string(global.NJ_BOX)+'/'+string(global.NJ_N[global.NJ_MODE]));
+draw_set_alpha(0.8);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(6,92,42,150,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(6,92,42,150,true);
+draw_set_alpha(1);draw_set_color(make_color_rgb(253,224,71));draw_triangle(30,109,16,121,30,133,false);
+draw_set_alpha(0.8);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(534,92,570,150,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(534,92,570,150,true);
+draw_set_alpha(1);draw_set_color(make_color_rgb(253,224,71));draw_triangle(546,109,560,121,546,133,false);
+}
+draw_set_alpha(0.8);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(382,4,440,28,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(382,4,440,28,true);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(411,16,'PKMN');
+draw_set_alpha(0.8);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(444,4,524,28,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(444,4,524,28,true);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(484,16,'Opciones');
+draw_set_alpha(0.8);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(528,4,568,28,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(528,4,568,28,true);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(548,16,'Salir');
+if(global.value!='' && instance_exists(obj_PKMN)){
+draw_set_alpha(1);draw_set_color(c_black);draw_text(288,17,TresDigitos(global.SPRITE)+' '+global.namePokemon);
+draw_set_color(c_white);draw_text(287,16,TresDigitos(global.SPRITE)+' '+global.namePokemon);
+}
+if(global.NJ_PANEL){
+draw_set_alpha(0.94);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(104,36,472,300,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(104,36,472,300,true);
+draw_set_alpha(1);draw_set_color(make_color_rgb(253,224,71));draw_text(288,51,'Opciones');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(116,66,228,102,false);
+draw_set_alpha(1);draw_set_color(c_white);if(global.NJ_MODE=1)draw_text(172,84,'Cajas tradicional');else draw_text(172,84,'Cajas realistic');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(232,66,344,102,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(288,84,'Modo ataques');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(348,66,460,102,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(404,84,'Volar');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(116,108,228,144,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(172,126,'Dormir');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(232,108,344,144,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(288,126,'Shiny');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(348,108,460,144,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(404,126,'Forma');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(116,150,228,186,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(172,168,'Anterior');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(232,150,344,186,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(288,168,'Siguiente');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(348,150,460,186,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(404,168,'Velocidad');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(116,192,228,228,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(172,210,'Sombra');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(232,192,344,228,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(288,210,'Ver mascara');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(348,192,460,228,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(404,210,'Mascara -');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(116,234,228,270,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(172,252,'Mascara +');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(232,234,344,270,false);
+draw_set_alpha(1);draw_set_color(c_white);draw_text(288,252,'Probar sprite');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(348,234,460,270,false);
+draw_set_alpha(1);draw_set_color(make_color_rgb(174,184,204));draw_text(404,252,'Cerrar');
+if(global.value!='' && instance_exists(obj_PKMN)){
+draw_set_color(make_color_rgb(174,184,204));draw_text(288,288,'Index: '+string(global.value)+'   Mask: '+MaskIndex(obj_PKMN.mask_index)+'   Shadow: '+string(obj_PKMN.SOMBRA));
+}
+}
+draw_set_alpha(1);draw_set_color(c_white);draw_set_halign(fa_left);draw_set_valign(fa_top);
+"#;
+const NJ_CMB_INIT: &str = r#"global.NJ_ST=0;
+global.NJ_T=0;
+global.NJ_P1=0;
+global.NJ_P2=25;
+global.NJ_A1=0;
+global.NJ_A2=1;
+global.NJ_MV=0;
+global.NJ_AT=0;
+global.NJ_F1=0;
+global.NJ_F2=0;
+global.NJ_MI1=0;
+global.NJ_MI2=0;
+global.NJ_D1=0;
+global.NJ_D1T=0;
+global.NJ_D2=0;
+global.NJ_D2T=0;
+global.NJ_BOX=1;
+global.NJ_NB={NR};
+global.NJ_PANEL=0;
+global.NJ_ATKS='';
+global.NJ_KM=0;
+global.NJ_W=0;
+global.NJ_SW1=-1;
+global.NJ_SW2=-1;
+global.NJ_SWT=0;
+global.NJ_KC=0;
+global.NJ_KCT=0;
+global.NJ_LS=0;
+global.NJ_PKS='';
+global.NJ_ND=0;
+global.NJ_K1=0;
+global.NJ_K2=0;
+global.NJ_KA=0;
+global.NJ_KT=0;
+global.NJ_AA=0;
+global.NJ_SV=-1;
+global.NJ_X2=0;
+global.NJ_GXA={GXACT};
+global.NJ_GXF={GXFORMA};
+global.NJ_GXMX=0;
+global.NJ_GS=0;
+global.NJ_GXSOLO=0;
+global.NJ_MODL='';
+for(i=1;i<=50;i+=1){global.NJ_MODN[i]='';global.NJ_MODT[i]='MOD';}
+r=working_directory+chr(92)+'data'+chr(92)+'mod_ataques.txt';
+if(global.NJ_GXA>=0 && file_exists(r)){
+f=file_text_open_read(r);
+while(!file_text_eof(f)){
+s=file_text_read_string(f);file_text_readln(f);
+if(string_length(s)>2 && string_char_at(s,1)!='#'){
+for(i=0;i<3;i+=1){k=string_pos('|',s);if(k>0){c[i]=string_copy(s,1,k-1);s=string_delete(s,1,k);}else{c[i]=s;s='';}}
+n=0;if(string_digits(c[0])!='')n=real(string_digits(c[0]));
+if(n>=1 && n<=50 && c[2]!=''){t='MAX';if(c[1]='GMAX')t='G-MAX';global.NJ_MODN[n]=c[2];global.NJ_MODT[n]=t;global.NJ_MODL+=string(9000+n)+'|'+c[2]+'|'+t+chr(10);}
+}
+}
+file_text_close(f);
+show_debug_message('[herramientas] lista de movimientos del mod leida de data/mod_ataques.txt');
+}else{show_debug_message('[herramientas] sin lista de movimientos del mod (mod apagado o anterior a la v53)');}
+global.NJ_L[1,0]=1;
+{LIST}show_debug_message('[herramientas] modo ataques: preparado, '+string(global.NJ_NB)+' cajas');
+"#;
+const NJ_CMB_STEP: &str = r#"var mx,my,hit,n,pos,idx,NV,IV,SELUE,p,o,l,b,sh,c1,c2,i,j,d,k,s,r,z,u,q,dx,dy,want;
+if(global.NJ_ST=0){
+if(room=22){global.NJ_T+=1;if(global.NJ_T>15){global.NJ_T=0;show_debug_message('[herramientas] intro saltada');room_goto(30);}exit;}
+if(room=30){
+global.NJ_T+=1;
+if(global.NJ_T>20){
+instance_create(16,0,18);
+instance_create(0,16,3);
+instance_create(16,16,331);
+instance_create(32,16,266);
+instance_create(16,32,325);
+instance_create(0,48,518);
+instance_create(32,48,1198);
+instance_create(16,64,1330);
+global.NJ_ST=1;global.NJ_T=0;
+show_debug_message('[herramientas] titulo listo, controles creados, idioma '+string(global.language)+', ataque 1 = '+string(global.STR_ATK[1]));
+show_message_ext('@ver@',0,'','');
+room_goto(461);
+}}
+exit;}
+if(global.NJ_ST=1){
+if(room!=461 || !instance_exists(1172)){global.NJ_W+=1;if(global.NJ_W mod 60=1)show_debug_message('[herramientas] esperando sala 461: sala '+string(room)+' control '+string(instance_exists(1172)));exit;}
+global.NJ_T+=1;
+if(global.NJ_T=1)show_debug_message('[herramientas] en la sala 461');
+if(global.NJ_T=2){
+if(global.NJ_ATKS=''){
+s='';
+for(i=1;i<=866;i+=1){s+=string(i)+'|'+NameAtack(i)+'|'+chr(10);}
+for(i=2001;i<=2035;i+=1){s+=string(i)+'|'+NameAtack(i)+'|Z'+chr(10);}
+for(i=1001;i<=1866;i+=1){s+=string(i)+'|'+NameAtack(i)+'|Z'+chr(10);}
+global.NJ_ATKS=s;
+}
+if(global.NJ_PKS=''){
+s='';
+for(i=1;i<=2400;i+=1){
+if(i<=1000 || i>2000){
+q=string(NamePokemon(i));
+if(q!='' && q!='???' && q!='-' && q!='0'){s+=string(i)+'|'+q+'|'+chr(10);}
+}}
+global.NJ_PKS=s;
+}
+if(global.NJ_P1<=0 || global.NJ_A1<=0){
+s=global.NJ_ATKS;
+s=global.NJ_MODL+s;
+r=show_message_ext('Probar ataques||'+global.NJ_PKS+chr(31)+s,5,'','');
+k=string_pos(',',r);
+if(r='' || k<2){game_end();exit;}
+global.NJ_P1=real(string_copy(r,1,k-1));
+global.NJ_A1=real(string_copy(r,k+1,string_length(r)-k));
+if(global.NJ_P1<1 || global.NJ_A1<1){game_end();exit;}
+show_debug_message('[herramientas] elegido: pokemon '+string(global.NJ_P1)+' ataque '+string(global.NJ_A1));
+}
+}
+if(global.NJ_T=3){
+for(i=0;i<=5;i+=1){global.pkmn1[i]=0;global.indexpkmn[i]=0;global.pkmn2[i]=0;for(j=1;j<=4;j+=1){global.attack1[i,j]=0;global.attack2[i,j]=0;}}
+global.pkmn1[0]=global.NJ_P1;
+global.indexpkmn[0]=global.NJ_P1;
+global.nivel1[0]=100;
+global.indexnivel[0]=100;
+global.objpoke1[0]=0;
+global.pkmn2[0]=global.NJ_P2;
+global.nivel2[0]=100;
+global.objpoke2[0]=0;
+for(j=1;j<=4;j+=1){global.attack1[0,j]=global.NJ_A1;global.attack2[0,j]=global.NJ_A2;}
+if(global.NJ_A1>=9001){for(j=1;j<=4;j+=1)global.attack1[0,j]=3;}
+global.actual1=0;
+global.modeBattleBack=1;
+global.protaname='Mark';
+global.prota_index=9;
+with(1172){
+PLAYER1_INI=true;
+PLAYER2_INI=true;
+NUM_POKEMON1=1;
+NUM_POKEMON2=1;
+CAMBIOS1=66;
+CAMBIOS2=66;
+PKMN1[0]=global.NJ_P1;
+PKMN2[0]=global.NJ_P2;
+for(i=1;i<=5;i+=1){PKMN1[i]=0;PKMN2[i]=0;}
+BTTBACK_INDEX=global.NJ_L[1,max(0,global.NJ_BOX-1)];
+protaname2='Ash';
+id2='00000';
+frase2='';
+index2=0;
+sprINDEX2=1000;
+show_debug_message('[herramientas] cargando sprites de entrenador');
+sprINDEX=1000+global.prota_index;
+SpriteTrainer();
+global.sprD=sprD;global.sprU=sprU;global.sprR=sprR;global.sprL=sprR;
+global.sprDB=sprD;global.sprUB=sprU;global.sprRB=sprR;
+sprINDEX=1000;
+SpriteTrainer();
+p2_sprR=sprR;
+alarm[0]=1;
+}
+show_debug_message('[herramientas] equipos: tu '+string(global.NJ_P1)+' '+NamePokemon(global.NJ_P1)+' / rival '+string(global.NJ_P2)+' '+NamePokemon(global.NJ_P2));
+}
+if(global.NJ_T=6){
+global.NJ_F1=0;global.NJ_F2=0;global.NJ_MI1=0;global.NJ_MI2=0;global.NJ_AA=0;global.NJ_SV=-1;global.NJ_SW1=-1;global.NJ_SW2=-1;global.NJ_LS=0;
+with(1172){MultiplayerGoBattle();}
+global.showpanelcombate=false;
+global.showbattleevents=0;
+global.NJ_ST=2;global.NJ_T=0;
+show_debug_message('[herramientas] combate lanzado');
+}
+exit;}
+if(global.NJ_ST=2){
+if(room=461){global.NJ_T+=1;if(global.NJ_T>240){global.NJ_ST=1;global.NJ_T=0;}exit;}
+if(room!=191 && room!=47 && room!=709)exit;
+global.showpanelcombate=false;
+global.showbattleevents=0;
+if(global.NJ_LS=0){global.NJ_LS=1;show_message_ext('@listo@',0,'','');}
+if(instance_exists(0) && instance_exists(4) && instance_exists(17)){global.NJ_T+=1;}else{global.NJ_T=0;}
+if(global.NJ_T>=4){
+global.NJ_ST=3;global.NJ_T=0;global.NJ_ND=45;
+show_debug_message('[herramientas] combate listo');
+}
+exit;}
+if(room=461){global.NJ_ST=1;global.NJ_T=0;exit;}
+if(room!=191 && room!=47 && room!=709)exit;
+if(!instance_exists(17))exit;
+global.showpanelcombate=false;
+global.shownumber=false;
+global.showbattleevents=0;
+if(global.NJ_KCT>0){global.NJ_KCT-=1;if(global.NJ_KCT=0 && global.NJ_KC!=0){keyboard_key_release(global.NJ_KC);global.NJ_KC=0;}}
+if(global.NJ_SW1>=0 || global.NJ_SW2>=0){
+global.NJ_SWT+=1;
+if(global.NJ_SW1>=0 && global.actual1=global.NJ_SW1 && instance_exists(0) && !instance_exists(12) && !instance_exists(8)){
+for(i=0;i<=5;i+=1){if(i!=global.actual1){global.pkmn1[i]=0;global.indexpkmn[i]=0;with(1172){PKMN1[i]=0;}}}
+global.NJ_SW1=-1;
+show_debug_message('[herramientas] relevo tuyo hecho: '+string(global.pkmn1[global.actual1]));
+}
+if(global.NJ_SW2>=0 && global.actual2=global.NJ_SW2 && instance_exists(4) && !instance_exists(13) && !instance_exists(11)){
+for(i=0;i<=5;i+=1){if(i!=global.actual2){global.pkmn2[i]=0;with(1172){PKMN2[i]=0;}}}
+global.NJ_SW2=-1;
+show_debug_message('[herramientas] relevo del rival hecho: '+string(global.pkmn2[global.actual2]));
+}
+if(global.NJ_SWT>360){
+show_debug_message('[herramientas] el relevo no termino; se reinicia el combate');
+global.NJ_SW1=-1;global.NJ_SW2=-1;global.NJ_SWT=0;
+room_goto(461);
+}
+}else{global.NJ_SWT=0;}
+if(global.NJ_SW1>=0 || global.NJ_SW2>=0)global.NJ_ND=45;
+if(global.NJ_ND>0)global.NJ_ND-=1;
+pos=global.actual2;
+d=global.MAX_PS_2[pos]-global.PS_2[pos];
+if(d>0 && global.NJ_ND>0){global.PS_2[pos]=global.MAX_PS_2[pos];d=0;}
+if(d>0){
+global.NJ_D2=d;global.NJ_D2T=80;
+show_debug_message('[herramientas] DANO A RIVAL '+string(d)+' | tu '+string(global.indexpkmn[global.actual1])+' '+NamePokemon(global.indexpkmn[global.actual1])+' forma '+string(global.NJ_F1)+' | ataque '+string(global.NJ_A1)+' | rival '+string(global.pkmn2[pos])+' forma '+string(global.NJ_F2)+' | vida max rival '+string(global.MAX_PS_2[pos]));
+global.PS_2[pos]=global.MAX_PS_2[pos];
+}
+global.PP_2[pos]=global.MAX_PP_2[pos];
+pos=global.actual1;
+d=global.MAX_PS_1[pos]-global.PS_1[pos];
+if(d>0 && global.NJ_ND>0){global.PS_1[pos]=global.MAX_PS_1[pos];d=0;}
+if(d>0){
+global.NJ_D1=d;global.NJ_D1T=80;
+show_debug_message('[herramientas] DANO A TI '+string(d)+' | rival '+string(global.pkmn2[global.actual2])+' forma '+string(global.NJ_F2)+' | ataque '+string(global.NJ_A2)+' | tu '+string(global.indexpkmn[pos])+' forma '+string(global.NJ_F1)+' | vida max tuya '+string(global.MAX_PS_1[pos]));
+global.PS_1[pos]=global.MAX_PS_1[pos];
+}
+global.PP_1[pos]=global.MAX_PP_1[pos];
+if(global.NJ_D1T>0)global.NJ_D1T-=1;
+if(global.NJ_D2T>0)global.NJ_D2T-=1;
+pos=global.actual1;
+if(global.NJ_A1<9001){for(j=1;j<=4;j+=1)global.attack1[pos,j]=global.NJ_A1;}
+pos=global.actual2;
+for(j=1;j<=4;j+=1)global.attack2[pos,j]=global.NJ_A2;
+u=0;
+with(1551){if(TEAM=1){if(!variable_local_exists('NJ_FAKE'))u=1;}}
+if(u=0){if(global.NJ_F1=2)global.NJ_F1=0;with(17){if(DINAMAX_1!=-1)DINAMAX_1=-1;}}
+if(global.NJ_SV>=0){global.pkmn1[global.actual1]=global.NJ_SV;global.NJ_SV=-1;}
+global.NJ_GXMX=0;
+if(global.NJ_A1>=9001 && global.NJ_A1<=9050 && global.NJ_GXA>=0)global.NJ_GXMX=global.NJ_A1-9000;
+with(1551){if(variable_local_exists('NJ_FAKE'))instance_destroy();}
+if(global.NJ_X2>0){global.NJ_X2-=1;if(global.NJ_X2=0)keyboard_key_release((3).key_p1_Ataque2);}
+global.NJ_KT+=1;
+if(global.NJ_KA!=0){keyboard_key_release(global.NJ_KA);global.NJ_KA=0;}
+p=GetPokemon2(global.actual2);
+if(p!=noone && global.NJ_SW1<0 && global.NJ_SW2<0){
+want=1118;
+if(global.NJ_MV=1)want=4;
+if(p.object_index!=want && (p.object_index=4 || p.object_index=1118)){
+with(p){instance_change(want,false);}
+show_debug_message('[herramientas] rival: control '+string(want)+' (4 = IA del juego, 1118 = quieto)');
+}
+if(want=4){
+if(global.NJ_AT=1){
+if(global.NJ_KT mod 150=20){with(p){canshoot=true;}u=global.actual2;with(17){mandato2[u]=1;}show_debug_message('[herramientas] rival (IA): orden de atacar (cada 5 s como minimo)');}
+}else{with(p){canshoot=false;}}
+}else{
+if(global.NJ_AT=1 && global.NJ_KT mod 150=20){global.NJ_KA=(3).key_p2_Ataque1;keyboard_key_press(global.NJ_KA);}
+}
+}
+if(!mouse_check_button_pressed(mb_left))exit;
+mx=mouse_x;my=mouse_y;hit=0;
+if(global.NJ_PANEL){
+hit=1;global.NJ_PANEL=0;
+if(mx>=116 && mx<=228 && my>=110 && my<=148){if(EsShiny(global.NJ_P1))global.NJ_P1-=1000;else global.NJ_P1+=1000;room_goto(461);}
+if(mx>=232 && mx<=344 && my>=110 && my<=148){if(EsShiny(global.NJ_P2))global.NJ_P2-=1000;else global.NJ_P2+=1000;room_goto(461);}
+if(mx>=348 && mx<=460 && my>=110 && my<=148){room_goto(461);}
+if(mx>=116 && mx<=228 && my>=156 && my<=194){if(show_message_ext('Modo sprites||Se cierra y, al tocar Herramientas otra vez, abre el probador de sprites (sombra, mascara, velocidad). ¿Cambiar?',1,'0','')){show_message_ext('@modo@sprites',0,'','');game_end();}}
+}else{
+if(mx>=28 && mx<=138 && my>=1 && my<=21){hit=1;if(global.NJ_SW1<0 && global.NJ_SW2<0 && instance_exists(0) && instance_exists(4) && global.cambio_pkmn=-1 && !instance_exists(359)){r=show_message_ext('Tu Pokémon||'+global.NJ_PKS,4,'','');
+if(r!=''){n=real(r);if(n>=1){
+pos=1;if(global.actual1!=0)pos=0;
+global.pkmn1[pos]=n;global.indexpkmn[pos]=n;global.nivel1[pos]=100;global.indexnivel[pos]=100;global.objpoke1[pos]=0;
+for(j=1;j<=4;j+=1){global.attack1[pos,j]=global.NJ_A1;if(global.NJ_A1>=9001)global.attack1[pos,j]=3;}
+idx=global.pkmn1[pos];
+NV=global.indexnivel[pos];
+IV=global.IV[pos];
+SELUE=global.selue_pk1[pos];
+global.indexpkmn[pos]=idx;
+global.volador1[pos]=VoladorPokemon(idx);
+global.tipoA1[pos]=TypeAPokemon(idx);
+global.tipoB1[pos]=TypeBPokemon(idx);
+global.MAX_PS_1[pos]=PSPokemon(idx,NV,IV,SELUE);
+global.MAX_PP_1[pos]=PPMPokemon(idx,NV,IV,SELUE);
+global.atk1[pos]=ATPokemon(idx,NV,IV,SELUE);
+global.def1[pos]=DEFPokemon(idx,NV,IV,SELUE);
+global.atk_sp1[pos]=ATSpPokemon(idx,NV,IV,SELUE);
+global.def_sp1[pos]=DEFSpPokemon(idx,NV,IV,SELUE);
+global.vel1[pos]=VELPokemon(idx,NV,IV,SELUE);
+with(17){
+GetSecurityBAT();
+HAB1[pos]=PokemonHabilidad(idx,global.info[pos,6]);
+SecurityBAT();
+PkmnWeight1[pos]=WeightPokemon(idx);
+}
+global.PS_1[pos]=global.MAX_PS_1[pos];global.PP_1[pos]=global.MAX_PP_1[pos];global.STD1[pos]=0;
+u=pos;with(1172){PKMN1[u]=n;}
+with(1551){if(TEAM=1){if(variable_local_exists('NJ_FAKE'))instance_destroy();else alarm[0]=1;}}
+global.NJ_F1=0;global.NJ_MI1=0;global.NJ_P1=n;global.NJ_SW1=pos;global.NJ_SWT=0;global.cambio_pkmn=pos;
+show_debug_message('[herramientas] relevo equipo 1 -> '+string(n)+' '+NamePokemon(n)+' (hueco '+string(pos)+')');
+}}}}
+if(mx>=372 && mx<=476 && my>=1 && my<=21){hit=1;if(global.NJ_SW1<0 && global.NJ_SW2<0 && instance_exists(0) && instance_exists(4) && global.cambio_pkmn=-1 && !instance_exists(359)){r=show_message_ext('Pokémon rival||'+global.NJ_PKS,4,'','');
+if(r!=''){n=real(r);if(n>=1){
+pos=1;if(global.actual2!=0)pos=0;
+global.pkmn2[pos]=n;global.nivel2[pos]=100;global.objpoke2[pos]=0;
+for(j=1;j<=4;j+=1){global.attack2[pos,j]=global.NJ_A2;}
+idx=global.pkmn2[pos];
+NV=global.nivel2[pos];
+IV=global.IV2[pos];
+SELUE=global.selue_pk2[pos];
+global.volador2[pos]=VoladorPokemon(idx);
+global.tipoA2[pos]=TypeAPokemon(idx);
+global.tipoB2[pos]=TypeBPokemon(idx);
+global.MAX_PS_2[pos]=PSPokemon(idx,NV,IV,SELUE);
+global.MAX_PP_2[pos]=PPMPokemon(idx,NV,IV,SELUE);
+global.atk2[pos]=ATPokemon(idx,NV,IV,SELUE);
+global.def2[pos]=DEFPokemon(idx,NV,IV,SELUE);
+global.atk_sp2[pos]=ATSpPokemon(idx,NV,IV,SELUE);
+global.def_sp2[pos]=DEFSpPokemon(idx,NV,IV,SELUE);
+global.vel2[pos]=VELPokemon(idx,NV,IV,SELUE);
+with(17){
+GetSecurityBAT();
+HAB2[pos]=PokemonHabilidad(idx,global.info2[pos,6]);
+SecurityBAT();
+PkmnWeight2[pos]=WeightPokemon(idx);
+}
+global.PS_2[pos]=global.MAX_PS_2[pos];global.PP_2[pos]=global.MAX_PP_2[pos];global.STD2[pos]=0;
+u=pos;with(1172){PKMN2[u]=n;}
+global.NJ_F2=0;global.NJ_MI2=0;global.NJ_P2=n;global.NJ_SW2=pos;global.NJ_SWT=0;
+global.NJ_KC=(3).key_p2_cambio;keyboard_key_press(global.NJ_KC);global.NJ_KCT=3;
+show_debug_message('[herramientas] relevo equipo 2 -> '+string(n)+' '+NamePokemon(n)+' (hueco '+string(pos)+')');
+}}}}
+if(global.NJ_ATKS=''){
+s='';
+for(i=1;i<=866;i+=1){s+=string(i)+'|'+NameAtack(i)+'|'+chr(10);}
+for(i=2001;i<=2035;i+=1){s+=string(i)+'|'+NameAtack(i)+'|Z'+chr(10);}
+for(i=1001;i<=1866;i+=1){s+=string(i)+'|'+NameAtack(i)+'|Z'+chr(10);}
+global.NJ_ATKS=s;
+}
+if(mx>=136 && mx<=242 && my>=1 && my<=21){hit=1;s=global.NJ_ATKS;s=global.NJ_MODL+s;
+r=show_message_ext('Tu ataque||'+s,4,'','');if(r!=''){n=real(r);if(n>=1){global.NJ_A1=n;show_debug_message('[herramientas] tu ataque = '+string(n));}}}
+if(mx>=474 && mx<=572 && my>=1 && my<=21){hit=1;r=show_message_ext('Ataque del rival||'+global.NJ_ATKS,4,'','');if(r!=''){n=real(r);if(n>=1){global.NJ_A2=n;show_debug_message('[herramientas] ataque rival = '+string(n));}}}
+if(mx>=4 && mx<=46 && my>=20 && my<=40){hit=1;pos=global.actual1;if(global.NJ_F1!=2){
+b=global.pkmn1[pos];
+sh=0;
+if(EsShiny(b)){b-=1000;sh=1000;}
+c1=0;
+c2=0;
+if(GetMegaIndex(b+100000)>0)c1=b+100000+sh;
+if(GetMegaIndex(b+200000)>0)c2=b+200000+sh;
+idx=0;
+if(global.NJ_MI1=c1 && c2>0)idx=c2;
+else if(c1>0)idx=c1;
+else idx=c2;
+if(idx>0 && !(global.NJ_F1=1 && idx=global.NJ_MI1)){
+if(global.NJ_F1=1){u=idx;
+idx=global.pkmn1[pos];
+NV=global.indexnivel[pos];
+IV=global.IV[pos];
+SELUE=global.selue_pk1[pos];
+global.indexpkmn[pos]=idx;
+global.volador1[pos]=VoladorPokemon(idx);
+global.tipoA1[pos]=TypeAPokemon(idx);
+global.tipoB1[pos]=TypeBPokemon(idx);
+global.MAX_PS_1[pos]=PSPokemon(idx,NV,IV,SELUE);
+global.MAX_PP_1[pos]=PPMPokemon(idx,NV,IV,SELUE);
+global.atk1[pos]=ATPokemon(idx,NV,IV,SELUE);
+global.def1[pos]=DEFPokemon(idx,NV,IV,SELUE);
+global.atk_sp1[pos]=ATSpPokemon(idx,NV,IV,SELUE);
+global.def_sp1[pos]=DEFSpPokemon(idx,NV,IV,SELUE);
+global.vel1[pos]=VELPokemon(idx,NV,IV,SELUE);
+with(17){
+GetSecurityBAT();
+HAB1[pos]=PokemonHabilidad(idx,global.info[pos,6]);
+MEGAEVO1=-1;
+MEGAEVO1_INDEX=-1;
+SecurityBAT();
+PkmnWeight1[pos]=WeightPokemon(idx);
+}
+p=GetPokemon1(pos);
+if(p!=noone){with(p){pkmn=idx;sprites=false;effect_create_above(ef_ring,x,y,2,c_white);effect_create_above(ef_ring,x,y,1,c_white);}}
+if(global.snd_SE=1)sound_play(31);
+idx=u;
+}
+global.NJ_MI1=idx;
+p=GetPokemon1(pos);
+if(p!=noone && !instance_exists(359)){
+with(17){
+GetSecurityBAT();
+MEGAEVO1=pos;
+MEGAEVO1_INDEX=idx;
+SecurityBAT();
+with(7)effect_create_above(ef_ring,x,y,1,c_white);
+o=instance_create(p.x,p.y,1298);
+o.objetivo=p;
+o.POS=pos;
+l=instance_create(p.x,p.y,359);
+l.objetivo=p;
+l.INC=0.1;
+l.TEAM=1;
+l.POS=pos;
+l.MEGA=true;
+alarm[4]=10;
+}
+if(global.snd_SE=1)sound_play(31);
+global.NJ_F1=1;
+show_debug_message('[herramientas] mega equipo 1 -> '+string(idx)+' '+NamePokemon(idx));
+}
+}
+}}
+if(mx>=158 && mx<=242 && my>=20 && my<=40){hit=1;pos=global.actual1;
+if(global.NJ_F1=1){
+idx=global.pkmn1[pos];
+NV=global.indexnivel[pos];
+IV=global.IV[pos];
+SELUE=global.selue_pk1[pos];
+global.indexpkmn[pos]=idx;
+global.volador1[pos]=VoladorPokemon(idx);
+global.tipoA1[pos]=TypeAPokemon(idx);
+global.tipoB1[pos]=TypeBPokemon(idx);
+global.MAX_PS_1[pos]=PSPokemon(idx,NV,IV,SELUE);
+global.MAX_PP_1[pos]=PPMPokemon(idx,NV,IV,SELUE);
+global.atk1[pos]=ATPokemon(idx,NV,IV,SELUE);
+global.def1[pos]=DEFPokemon(idx,NV,IV,SELUE);
+global.atk_sp1[pos]=ATSpPokemon(idx,NV,IV,SELUE);
+global.def_sp1[pos]=DEFSpPokemon(idx,NV,IV,SELUE);
+global.vel1[pos]=VELPokemon(idx,NV,IV,SELUE);
+with(17){
+GetSecurityBAT();
+HAB1[pos]=PokemonHabilidad(idx,global.info[pos,6]);
+MEGAEVO1=-1;
+MEGAEVO1_INDEX=-1;
+SecurityBAT();
+PkmnWeight1[pos]=WeightPokemon(idx);
+}
+p=GetPokemon1(pos);
+if(p!=noone){with(p){pkmn=idx;sprites=false;effect_create_above(ef_ring,x,y,2,c_white);effect_create_above(ef_ring,x,y,1,c_white);}}
+if(global.snd_SE=1)sound_play(31);
+global.NJ_F1=0;global.NJ_MI1=0;show_debug_message('[herramientas] forma quitada equipo 1');
+}
+else if(global.NJ_F1=2){with(1551){if(TEAM=1){if(!variable_local_exists('NJ_FAKE'))alarm[0]=1;}}global.NJ_F1=0;}
+}
+if(mx>=334 && mx<=382 && my>=20 && my<=40){hit=1;pos=global.actual2;if(global.NJ_F2!=2){
+b=global.pkmn2[pos];
+sh=0;
+if(EsShiny(b)){b-=1000;sh=1000;}
+c1=0;
+c2=0;
+if(GetMegaIndex(b+100000)>0)c1=b+100000+sh;
+if(GetMegaIndex(b+200000)>0)c2=b+200000+sh;
+idx=0;
+if(global.NJ_MI2=c1 && c2>0)idx=c2;
+else if(c1>0)idx=c1;
+else idx=c2;
+if(idx>0 && !(global.NJ_F2=1 && idx=global.NJ_MI2)){
+if(global.NJ_F2=1){u=idx;
+idx=global.pkmn2[pos];
+NV=global.nivel2[pos];
+IV=global.IV2[pos];
+SELUE=global.selue_pk2[pos];
+global.volador2[pos]=VoladorPokemon(idx);
+global.tipoA2[pos]=TypeAPokemon(idx);
+global.tipoB2[pos]=TypeBPokemon(idx);
+global.MAX_PS_2[pos]=PSPokemon(idx,NV,IV,SELUE);
+global.MAX_PP_2[pos]=PPMPokemon(idx,NV,IV,SELUE);
+global.atk2[pos]=ATPokemon(idx,NV,IV,SELUE);
+global.def2[pos]=DEFPokemon(idx,NV,IV,SELUE);
+global.atk_sp2[pos]=ATSpPokemon(idx,NV,IV,SELUE);
+global.def_sp2[pos]=DEFSpPokemon(idx,NV,IV,SELUE);
+global.vel2[pos]=VELPokemon(idx,NV,IV,SELUE);
+with(17){
+GetSecurityBAT();
+HAB2[pos]=PokemonHabilidad(idx,global.info2[pos,6]);
+MEGAEVO2=-1;
+MEGAEVO2_INDEX=-1;
+SecurityBAT();
+PkmnWeight2[pos]=WeightPokemon(idx);
+}
+p=GetPokemon2(pos);
+if(p!=noone){with(p){pkmn=idx;sprites=false;effect_create_above(ef_ring,x,y,2,c_white);effect_create_above(ef_ring,x,y,1,c_white);}}
+if(global.snd_SE=1)sound_play(31);
+idx=u;
+}
+global.NJ_MI2=idx;
+p=GetPokemon2(pos);
+if(p!=noone && !instance_exists(359)){
+with(17){
+GetSecurityBAT();
+MEGAEVO2=pos;
+MEGAEVO2_INDEX=idx;
+SecurityBAT();
+with(9)effect_create_above(ef_ring,x,y,1,c_white);
+o=instance_create(p.x,p.y,1298);
+o.objetivo=p;
+o.POS=pos;
+l=instance_create(p.x,p.y,359);
+l.objetivo=p;
+l.INC=0.1;
+l.TEAM=2;
+l.POS=pos;
+l.MEGA=true;
+alarm[5]=10;
+}
+if(global.snd_SE=1)sound_play(31);
+global.NJ_F2=1;
+show_debug_message('[herramientas] mega equipo 2 -> '+string(idx)+' '+NamePokemon(idx));
+}
+}
+}}
+if(mx>=446 && mx<=532 && my>=20 && my<=40){hit=1;pos=global.actual2;
+if(global.NJ_F2=1){
+idx=global.pkmn2[pos];
+NV=global.nivel2[pos];
+IV=global.IV2[pos];
+SELUE=global.selue_pk2[pos];
+global.volador2[pos]=VoladorPokemon(idx);
+global.tipoA2[pos]=TypeAPokemon(idx);
+global.tipoB2[pos]=TypeBPokemon(idx);
+global.MAX_PS_2[pos]=PSPokemon(idx,NV,IV,SELUE);
+global.MAX_PP_2[pos]=PPMPokemon(idx,NV,IV,SELUE);
+global.atk2[pos]=ATPokemon(idx,NV,IV,SELUE);
+global.def2[pos]=DEFPokemon(idx,NV,IV,SELUE);
+global.atk_sp2[pos]=ATSpPokemon(idx,NV,IV,SELUE);
+global.def_sp2[pos]=DEFSpPokemon(idx,NV,IV,SELUE);
+global.vel2[pos]=VELPokemon(idx,NV,IV,SELUE);
+with(17){
+GetSecurityBAT();
+HAB2[pos]=PokemonHabilidad(idx,global.info2[pos,6]);
+MEGAEVO2=-1;
+MEGAEVO2_INDEX=-1;
+SecurityBAT();
+PkmnWeight2[pos]=WeightPokemon(idx);
+}
+p=GetPokemon2(pos);
+if(p!=noone){with(p){pkmn=idx;sprites=false;effect_create_above(ef_ring,x,y,2,c_white);effect_create_above(ef_ring,x,y,1,c_white);}}
+if(global.snd_SE=1)sound_play(31);
+global.NJ_F2=0;global.NJ_MI2=0;show_debug_message('[herramientas] forma quitada equipo 2');
+}
+}
+if(mx>=44 && mx<=102 && my>=20 && my<=40){hit=1;u=1;
+if(u=1 && global.NJ_GXA>=0 && global.NJ_F1=0){pos=global.actual1;p=GetPokemon1(pos);if(p!=noone){
+with(1551){if(variable_local_exists('NJ_FAKE'))instance_destroy();}
+global.NJ_LAN=1;
+global.NJ_GXSOLO=1;
+global.NJ_GS=1;
+r=0;
+with(17){r=script_execute(global.NJ_GXA,p,pos,global.pkmn1[pos],0);}
+u=0;with(1551){if(TEAM=1)u=1;}
+if(u=1)global.NJ_F1=2;
+show_debug_message('[herramientas] dinamax pedido, resultado '+string(r)+' activo '+string(u));
+}}}
+if(mx>=100 && mx<=160 && my>=20 && my<=40){hit=1;u=1;
+u=0;if(global.NJ_GXF>=0){if(script_execute(global.NJ_GXF,global.pkmn1[global.actual1])>0)u=1;}
+if(u=1 && global.NJ_GXA>=0 && global.NJ_F1=0){pos=global.actual1;p=GetPokemon1(pos);if(p!=noone){
+with(1551){if(variable_local_exists('NJ_FAKE'))instance_destroy();}
+global.NJ_LAN=1;
+global.NJ_GXSOLO=0;
+global.NJ_GS=0;
+r=0;
+with(17){r=script_execute(global.NJ_GXA,p,pos,global.pkmn1[pos],0);}
+u=0;with(1551){if(TEAM=1)u=1;}
+if(u=1)global.NJ_F1=2;
+show_debug_message('[herramientas] gigamax pedido, resultado '+string(r)+' activo '+string(u));
+}}}
+if(mx>=380 && mx<=448 && my>=20 && my<=40){hit=1;if(global.NJ_F2=0)show_message_ext('Rival||El mod todavía no tiene Dinamax ni Gigamax para el rival. Queda pendiente en el mod.',0,'','');}
+if(mx>=162 && mx<=288 && my>=302 && my<=322){hit=1;global.NJ_MV=1-global.NJ_MV;}
+if(mx>=288 && mx<=402 && my>=302 && my<=322){hit=1;global.NJ_AT=1-global.NJ_AT;}
+if(mx>=4 && mx<=40 && my>=113 && my<=167){hit=1;if(global.NJ_NB>0){global.NJ_BOX+=-1;if(global.NJ_BOX>global.NJ_NB)global.NJ_BOX=1;if(global.NJ_BOX<1)global.NJ_BOX=global.NJ_NB;
+global.numfondobattle=global.NJ_L[1,global.NJ_BOX-1];ImportFondoBattle(global.numfondobattle);}}
+if(mx>=536 && mx<=572 && my>=113 && my<=167){hit=1;if(global.NJ_NB>0){global.NJ_BOX+=1;if(global.NJ_BOX>global.NJ_NB)global.NJ_BOX=1;if(global.NJ_BOX<1)global.NJ_BOX=global.NJ_NB;
+global.numfondobattle=global.NJ_L[1,global.NJ_BOX-1];ImportFondoBattle(global.numfondobattle);}}
+if(mx>=242 && mx<=292 && my>=20 && my<=40){hit=1;if(global.NJ_NB>0){n=show_message_ext('Caja de combate||Escribe el número de caja#De 1 a '+string(global.NJ_NB),2,'-1','');if(n>=1){global.NJ_BOX=min(n,global.NJ_NB);
+global.numfondobattle=global.NJ_L[1,global.NJ_BOX-1];ImportFondoBattle(global.numfondobattle);}}}
+if(mx>=242 && mx<=334 && my>=1 && my<=21){hit=1;global.NJ_PANEL=1;}
+if(mx>=290 && mx<=334 && my>=20 && my<=40){hit=1;if(show_message_ext('Salir||¿Quieres salir de Herramientas?',1,'0',''))game_end();}
+}
+if(hit){mouse_clear(mb_left);}
+"#;
+const NJ_CMB_DRAW: &str = r#"if(global.NJ_SV>=0){global.pkmn1[global.actual1]=global.NJ_SV;global.NJ_SV=-1;}
+if(global.NJ_ST<3){
+if(global.NJ_ST<=1 || (global.NJ_ST=2 && room=461)){draw_set_alpha(1);draw_set_color(c_black);draw_rectangle(0,0,room_width,room_height,false);draw_set_color(c_white);}
+exit;}
+if(room!=191 && room!=47 && room!=709)exit;
+var s,t,m,g,gg,b,sh,p,q,w,k;
+draw_set_font(-1);draw_set_halign(fa_center);draw_set_valign(fa_middle);
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(6,3,28,19,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(6,3,28,19,true);
+q='TU';
+w=string_width(q);
+k=1;
+if(w>16)k=16/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(127,227,255));draw_text_transformed(17,11,q,k,k,0);
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(336,3,372,19,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(336,3,372,19,true);
+q='RIVAL';
+w=string_width(q);
+k=1;
+if(w>30)k=30/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(253,224,71));draw_text_transformed(354,11,q,k,k,0);
+s=NamePokemon(global.indexpkmn[global.actual1]);
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(30,3,136,19,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(30,3,136,19,true);
+q=s;
+w=string_width(q);
+k=1;
+if(w>100)k=100/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(83,11,q,k,k,0);
+p=GetPokemon2(global.actual2);
+s=NamePokemon(global.pkmn2[global.actual2]);
+if(p!=noone)s=NamePokemon(p.pkmn);
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(374,3,474,19,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(374,3,474,19,true);
+q=s;
+w=string_width(q);
+k=1;
+if(w>94)k=94/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(424,11,q,k,k,0);
+t='';
+if(global.NJ_A1>=9001 && global.NJ_A1<=9050){s=global.NJ_MODN[global.NJ_A1-9000];t=' ['+global.NJ_MODT[global.NJ_A1-9000]+']';}else{s=NameAtack(global.NJ_A1);if(global.NJ_A1>866)t=' [Z]';}
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(138,3,240,19,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(138,3,240,19,true);
+q=s+t;
+w=string_width(q);
+k=1;
+if(w>96)k=96/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(253,224,71));draw_text_transformed(189,11,q,k,k,0);
+t='';
+s=NameAtack(global.NJ_A2);
+if(global.NJ_A2>866)t=' [Z]';
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(476,3,570,19,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(476,3,570,19,true);
+q=s+t;
+w=string_width(q);
+k=1;
+if(w>88)k=88/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(253,224,71));draw_text_transformed(523,11,q,k,k,0);
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(244,22,290,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(244,22,290,38,true);
+q='Caja '+string(global.NJ_BOX);
+w=string_width(q);
+k=1;
+if(w>40)k=40/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(267,30,q,k,k,0);
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(244,3,332,19,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(244,3,332,19,true);
+q='Opciones';
+w=string_width(q);
+k=1;
+if(w>82)k=82/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(288,11,q,k,k,0);
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(292,22,332,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(292,22,332,38,true);
+q='Salir';
+w=string_width(q);
+k=1;
+if(w>34)k=34/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(312,30,q,k,k,0);
+b=global.pkmn1[global.actual1];
+if(EsShiny(b))b-=1000;
+m=0;
+if(GetMegaIndex(b+100000)>0 || GetMegaIndex(b+200000)>0)m=1;
+if(global.NJ_F1=1){
+draw_set_alpha(0.92);draw_set_color(make_color_rgb(253,224,71));draw_roundrect(6,22,44,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(6,22,44,38,true);
+q='Mega';
+w=string_width(q);
+k=1;
+if(w>32)k=32/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(22,29,51));draw_text_transformed(25,30,q,k,k,0);
+}else{
+if(m=1 && global.NJ_F1=0){
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(6,22,44,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(6,22,44,38,true);
+q='Mega';
+w=string_width(q);
+k=1;
+if(w>32)k=32/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(25,30,q,k,k,0);
+}else{
+draw_set_alpha(0.45);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(6,22,44,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(6,22,44,38,true);
+q='Mega';
+w=string_width(q);
+k=1;
+if(w>32)k=32/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(150,160,180));draw_text_transformed(25,30,q,k,k,0);
+}
+}
+g=0;
+gg=0;
+if(global.NJ_GXA>=0){g=1;if(global.NJ_GXF>=0){if(script_execute(global.NJ_GXF,global.pkmn1[global.actual1])>0)gg=1;}}
+if(global.NJ_F1=2 && global.NJ_GS=1){
+draw_set_alpha(0.92);draw_set_color(make_color_rgb(253,224,71));draw_roundrect(46,22,100,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(46,22,100,38,true);
+q='Dinamax';
+w=string_width(q);
+k=1;
+if(w>48)k=48/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(22,29,51));draw_text_transformed(73,30,q,k,k,0);
+}else{
+if(g=1 && global.NJ_F1=0){
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(46,22,100,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(46,22,100,38,true);
+q='Dinamax';
+w=string_width(q);
+k=1;
+if(w>48)k=48/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(73,30,q,k,k,0);
+}else{
+draw_set_alpha(0.45);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(46,22,100,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(46,22,100,38,true);
+q='Dinamax';
+w=string_width(q);
+k=1;
+if(w>48)k=48/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(150,160,180));draw_text_transformed(73,30,q,k,k,0);
+}
+}
+if(global.NJ_F1=2 && global.NJ_GS=0){
+draw_set_alpha(0.92);draw_set_color(make_color_rgb(253,224,71));draw_roundrect(102,22,158,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(102,22,158,38,true);
+q='Gigamax';
+w=string_width(q);
+k=1;
+if(w>50)k=50/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(22,29,51));draw_text_transformed(130,30,q,k,k,0);
+}else{
+if(gg=1 && global.NJ_F1=0){
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(102,22,158,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(102,22,158,38,true);
+q='Gigamax';
+w=string_width(q);
+k=1;
+if(w>50)k=50/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(130,30,q,k,k,0);
+}else{
+draw_set_alpha(0.45);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(102,22,158,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(102,22,158,38,true);
+q='Gigamax';
+w=string_width(q);
+k=1;
+if(w>50)k=50/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(150,160,180));draw_text_transformed(130,30,q,k,k,0);
+}
+}
+if(global.NJ_F1!=0){
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(160,22,240,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(160,22,240,38,true);
+q='Quitar forma';
+w=string_width(q);
+k=1;
+if(w>74)k=74/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(200,30,q,k,k,0);
+}else{
+draw_set_alpha(0.45);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(160,22,240,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(160,22,240,38,true);
+q='Quitar forma';
+w=string_width(q);
+k=1;
+if(w>74)k=74/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(150,160,180));draw_text_transformed(200,30,q,k,k,0);
+}
+b=global.pkmn2[global.actual2];
+if(EsShiny(b))b-=1000;
+m=0;
+if(GetMegaIndex(b+100000)>0 || GetMegaIndex(b+200000)>0)m=1;
+if(global.NJ_F2=1){
+draw_set_alpha(0.92);draw_set_color(make_color_rgb(253,224,71));draw_roundrect(336,22,380,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(336,22,380,38,true);
+q='Mega';
+w=string_width(q);
+k=1;
+if(w>38)k=38/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(22,29,51));draw_text_transformed(358,30,q,k,k,0);
+}else{
+if(m=1 && global.NJ_F2=0){
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(336,22,380,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(336,22,380,38,true);
+q='Mega';
+w=string_width(q);
+k=1;
+if(w>38)k=38/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(358,30,q,k,k,0);
+}else{
+draw_set_alpha(0.45);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(336,22,380,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(336,22,380,38,true);
+q='Mega';
+w=string_width(q);
+k=1;
+if(w>38)k=38/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(150,160,180));draw_text_transformed(358,30,q,k,k,0);
+}
+}
+draw_set_alpha(0.45);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(382,22,446,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(382,22,446,38,true);
+q='Dinamax';
+w=string_width(q);
+k=1;
+if(w>58)k=58/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(150,160,180));draw_text_transformed(414,30,q,k,k,0);
+if(global.NJ_F2!=0){
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(448,22,530,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(448,22,530,38,true);
+q='Quitar forma';
+w=string_width(q);
+k=1;
+if(w>76)k=76/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(489,30,q,k,k,0);
+}else{
+draw_set_alpha(0.45);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(448,22,530,38,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(448,22,530,38,true);
+q='Quitar forma';
+w=string_width(q);
+k=1;
+if(w>76)k=76/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(150,160,180));draw_text_transformed(489,30,q,k,k,0);
+}
+if(global.NJ_MV=1){
+draw_set_alpha(0.92);draw_set_color(make_color_rgb(253,224,71));draw_roundrect(164,304,286,320,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(164,304,286,320,true);
+q='Rival se mueve: si';
+w=string_width(q);
+k=1;
+if(w>116)k=116/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(22,29,51));draw_text_transformed(225,312,q,k,k,0);
+}else{
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(164,304,286,320,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(164,304,286,320,true);
+q='Rival se mueve: no';
+w=string_width(q);
+k=1;
+if(w>116)k=116/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(225,312,q,k,k,0);
+}
+if(global.NJ_AT=1){
+draw_set_alpha(0.92);draw_set_color(make_color_rgb(253,224,71));draw_roundrect(290,304,400,320,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(290,304,400,320,true);
+q='Rival ataca: si';
+w=string_width(q);
+k=1;
+if(w>104)k=104/w;
+draw_set_alpha(1);draw_set_color(make_color_rgb(22,29,51));draw_text_transformed(345,312,q,k,k,0);
+}else{
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(290,304,400,320,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(290,304,400,320,true);
+q='Rival ataca: no';
+w=string_width(q);
+k=1;
+if(w>104)k=104/w;
+draw_set_alpha(1);draw_set_color(c_white);draw_text_transformed(345,312,q,k,k,0);
+}
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(6,115,38,165,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(6,115,38,165,true);
+draw_set_alpha(1);draw_set_color(make_color_rgb(253,224,71));draw_triangle(28,128,14,140,28,152,false);
+draw_set_alpha(0.82);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(538,115,570,165,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(538,115,570,165,true);
+draw_set_alpha(1);draw_set_color(make_color_rgb(253,224,71));draw_triangle(548,128,562,140,548,152,false);
+draw_set_alpha(1);
+p=GetPokemon2(global.actual2);
+if(global.NJ_D2T>0 && p!=noone){draw_set_color(c_black);draw_text_transformed(p.x+1,p.y-39,'-'+string(global.NJ_D2),1.6,1.6,0);draw_set_color(make_color_rgb(255,110,110));draw_text_transformed(p.x,p.y-40,'-'+string(global.NJ_D2),1.6,1.6,0);}
+p=GetPokemon1(global.actual1);
+if(global.NJ_D1T>0 && p!=noone){draw_set_color(c_black);draw_text_transformed(p.x+1,p.y-39,'-'+string(global.NJ_D1),1.6,1.6,0);draw_set_color(make_color_rgb(255,110,110));draw_text_transformed(p.x,p.y-40,'-'+string(global.NJ_D1),1.6,1.6,0);}
+if(global.NJ_PANEL){
+draw_set_alpha(0.94);draw_set_color(make_color_rgb(22,29,51));draw_roundrect(104,70,472,220,false);
+draw_set_alpha(0.35);draw_set_color(c_white);draw_roundrect(104,70,472,220,true);
+draw_set_alpha(1);draw_set_color(make_color_rgb(253,224,71));draw_text(288,88,'Opciones');
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(116,110,228,148,false);
+draw_set_alpha(1);draw_text_transformed(172,129,'Tu shiny',1,1,0);
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(232,110,344,148,false);
+draw_set_alpha(1);draw_text_transformed(288,129,'Rival shiny',1,1,0);
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(348,110,460,148,false);
+draw_set_alpha(1);draw_text_transformed(404,129,'Reiniciar combate',1,1,0);
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(116,156,228,194,false);
+draw_set_alpha(1);draw_text_transformed(172,175,'Modo sprites',1,1,0);
+draw_set_alpha(0.16);draw_set_color(c_white);draw_roundrect(232,156,344,194,false);
+draw_set_alpha(1);draw_text_transformed(288,175,'Cerrar',1,1,0);
+}
+draw_set_alpha(1);draw_set_color(c_white);draw_set_halign(fa_left);draw_set_valign(fa_top);
+"#;
+
+impl Game {
+    fn nj_tool_compile(&mut self, source: &str) -> Option<Rc<[Instruction]>> {
+        let bytes = encoding_rs::WINDOWS_1252.encode(source).0;
+        match self.compiler.compile(&bytes) {
+            Ok(code) => Some(code),
+            Err(error) => {
+                println!("[herramientas] el panel no compila: {}", error.message);
+                None
+            },
+        }
+    }
+
+    fn nj_script_index(&self, name: &[u8]) -> i32 {
+        self.assets
+            .scripts
+            .iter()
+            .position(|s| s.as_ref().map_or(false, |s| AsRef::<[u8]>::as_ref(&s.name) == name))
+            .map_or(-1, |index| index as i32)
+    }
+
+    /// 0 = preparar, 1 = toques, 2 = dibujo.
+    pub(crate) fn nj_tool_run(&mut self, which: usize) {
+        let code = NJ_TOOL_CODE.with(|slot| slot.borrow().as_ref().map(|all| all[which].clone()));
+        let Some(code) = code else { return };
+        let dummy = self.room.instance_list.insert_dummy(Instance::new_dummy(None));
+        let result = self.execute(&code, &mut Context::with_single_instance(dummy));
+        self.room.instance_list.remove_dummy(dummy);
+        if let Err(error) = result {
+            println!("[herramientas] error en el panel ({which}): {error}");
+            NJ_TOOL_STATE.store(2, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn nj_tool_tick(&mut self) {
+        if !nj_tool_active() {
+            return
+        }
+        match NJ_TOOL_STATE.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => {
+                let Some(root) = NJ_TOOL_DIR.lock().ok().and_then(|dir| dir.clone()) else { return };
+                let dir = format!("{}/data/battleback/", root.trim_end_matches('/'));
+                let realistic = nj_tool_list(&dir, "realistic", false);
+                let traditional = nj_tool_list(&dir, "traditional", true);
+                let mut list = std::string::String::new();
+                for (mode, numbers) in [(0, &traditional), (1, &realistic)] {
+                    for (index, number) in numbers.iter().enumerate() {
+                        list.push_str(&format!("global.NJ_L[{mode},{index}]={number};
+"));
+                    }
+                }
+                let mode = nj_tool_mode();
+                let (init, step_source, draw_source) = if mode == 2 {
+                    let gx_activar = self.nj_script_index(b"GxActivar");
+                    let gx_forma = self.nj_script_index(b"GxForma");
+                    let mut only = std::string::String::new();
+                    for (index, number) in realistic.iter().enumerate() {
+                        only.push_str(&format!("global.NJ_L[1,{index}]={number};
+"));
+                    }
+                    println!("[herramientas] modo ataques: GxActivar={gx_activar} GxForma={gx_forma}");
+                    (
+                        NJ_CMB_INIT
+                            .replace("{LIST}", &only)
+                            .replace("{NR}", &realistic.len().to_string())
+                            .replace("{GXACT}", &gx_activar.to_string())
+                            .replace("{GXFORMA}", &gx_forma.to_string()),
+                        NJ_CMB_STEP,
+                        NJ_CMB_DRAW,
+                    )
+                } else {
+                    (
+                        NJ_TOOL_INIT
+                            .replace("{LIST}", &list)
+                            .replace("{DIR}", &dir)
+                            .replace("{NR}", &realistic.len().to_string())
+                            .replace("{NT}", &traditional.len().to_string()),
+                        NJ_TOOL_STEP,
+                        NJ_TOOL_DRAW,
+                    )
+                };
+                let (realistic, traditional) = (realistic.len(), traditional.len());
+                let init_code = self.nj_tool_compile(&init);
+                let step_code = self.nj_tool_compile(step_source);
+                let draw_code = self.nj_tool_compile(draw_source);
+                let (Some(init_code), Some(step_code), Some(draw_code)) = (init_code, step_code, draw_code) else {
+                    NJ_TOOL_STATE.store(2, std::sync::atomic::Ordering::Relaxed);
+                    return
+                };
+                NJ_TOOL_CODE.with(|slot| *slot.borrow_mut() = Some([init_code, step_code, draw_code]));
+                NJ_TOOL_STATE.store(1, std::sync::atomic::Ordering::Relaxed);
+                println!("[herramientas] panel listo: {realistic} cajas realistic y {traditional} tradicionales en {dir}");
+                self.nj_tool_run(0);
+                if nj_tool_running() {
+                    self.nj_tool_run(1);
+                }
+            },
+            1 => {
+                if nj_tool_mode() == 2 {
+                    let beat = NJ_TOOL_BEAT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if beat % 150 == 0 && beat < 3000 {
+                        println!("[herramientas] latido {}: sala {}", beat, self.room.id);
+                    }
+                }
+                self.nj_tool_run(1)
+            },
+            _ => {},
         }
     }
 }

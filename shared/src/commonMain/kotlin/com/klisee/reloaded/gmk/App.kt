@@ -622,10 +622,8 @@ private fun Onboarding(
                 targetState = step,
                 transitionSpec = {
                     val forward = targetState > initialState
-                    (slideInHorizontally(animationSpec = tween(320)) { if (forward) it / 3 else -it / 3 } +
-                        fadeIn(animationSpec = tween(220))) togetherWith
-                        (slideOutHorizontally(animationSpec = tween(280)) { if (forward) -it / 4 else it / 4 } +
-                            fadeOut(animationSpec = tween(180)))
+                    (slideInHorizontally(animationSpec = tween(300)) { if (forward) it else -it }) togetherWith
+                        (slideOutHorizontally(animationSpec = tween(300)) { if (forward) -it else it }) using null
                 },
                 modifier = Modifier.weight(1f),
                 label = "onboarding-step",
@@ -1123,7 +1121,7 @@ private fun OnboardingWelcome(logo: Painter?) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val longWord = t.brandTitle.split(' ').maxOfOrNull { it.length } ?: 8
             val titleSize = ((maxWidth.value / (longWord * 0.62f)).coerceIn(22f, 34f)).sp
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     t.welcomeTo,
                     style = MaterialTheme.typography.headlineSmall.copy(
@@ -1136,18 +1134,31 @@ private fun OnboardingWelcome(logo: Painter?) {
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    t.brandTitle,
+                    "RELOADED",
                     style = MaterialTheme.typography.displaySmall.copy(
                         fontFamily = display,
                         fontWeight = FontWeight.Black,
-                        fontSize = titleSize * 1.06f,
-                        letterSpacing = 0.2.sp,
-                        lineHeight = titleSize * 1.06f,
+                        fontSize = titleSize * 1.5f,
+                        lineHeight = titleSize * 1.5f,
+                        shadow = androidx.compose.ui.graphics.Shadow(Color(0xFF78350F), androidx.compose.ui.geometry.Offset(0f, 8f), 0f),
                     ),
-                    color = scheme.onSurface,
+                    color = Color(0xFFFDE047),
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    softWrap = true,
+                    maxLines = 1,
+                )
+                Text(
+                    "EVOLUTION",
+                    style = MaterialTheme.typography.displaySmall.copy(
+                        fontFamily = display,
+                        fontWeight = FontWeight.Black,
+                        fontSize = titleSize * 0.95f,
+                        letterSpacing = 6.sp,
+                        lineHeight = titleSize * 1.1f,
+                        shadow = androidx.compose.ui.graphics.Shadow(Color(0xFF2E1065), androidx.compose.ui.geometry.Offset(0f, 6f), 0f),
+                    ),
+                    color = Color(0xFFC084FC),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
                 )
             }
         }
@@ -1922,21 +1933,74 @@ private fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     Spacer(Modifier.height(4.dp))
-                    MaterialHomeHero(
-                        logo = logo,
+                    var evoSlot by remember { mutableStateOf<Pair<SaveSlot, SlotArt>?>(null) }
+                    var evoMode by remember { mutableStateOf("original") }
+                    LaunchedEffect(revision, installed) {
+                        evoMode = withContext(Dispatchers.IO) { runCatching { repo.savesMode() }.getOrDefault("original") }
+                        evoSlot = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val all = repo.saveSlots().filter { it.name != null }
+                                val last = repo.lastSlot()
+                                (all.firstOrNull { it.index == last } ?: all.firstOrNull { it.index == 1 } ?: all.firstOrNull())?.let { it to repo.slotArt(it) }
+                            }.getOrNull()
+                        }
+                    }
+                    var zibOn by remember(revision) { mutableStateOf(repo.zibelanMode()) }
+                    var skin by remember { mutableStateOf<Int?>(null) }
+                    var savedSkin by remember { mutableStateOf<Int?>(null) }
+                    LaunchedEffect(evoSlot) {
+                        val index = evoSlot?.first?.index
+                        val loaded = if (index == null) null to null else withContext(Dispatchers.IO) {
+                            repo.skinOf(index) to repo.pendingSkin(index)
+                        }
+                        savedSkin = loaded.first
+                        skin = loaded.second ?: loaded.first
+                    }
+                    var zibState by remember { mutableStateOf<Int?>(null) }
+                    LaunchedEffect(zibOn, installed) {
+                        if (zibOn) {
+                            zibState = null
+                            zibState = withContext(Dispatchers.IO) { runCatching { repo.zibelanCheck() }.getOrDefault(2) }
+                        }
+                    }
+                    EvolutionHome(
+                        zibelanOn = zibOn,
+                        zibelanState = zibState,
+                        skin = skin,
+                        savedSkin = savedSkin,
+                        skinAvailable = { n -> repo.skinAvailable(n) },
+                        skinPreview = { n -> repo.skinPreview(n) },
+                        toolAvailable = repo.toolAvailable(),
+                        onTool = {
+                            repo.requestTool()
+                            onLaunch()
+                        },
+                        onSkin = { n ->
+                            evoSlot?.first?.index?.let { repo.requestSkin(it, n) }
+                            skin = n
+                        },
+                        onZibelan = {
+                            val next = !zibOn
+                            repo.setZibelanMode(next)
+                            if (next) {
+                                onlineEngine?.let { store ->
+                                    store.save(store.load().withProtocol(OnlineEngineConfig.PROTOCOL_ZIBELAN).copy(enabled = true))
+                                }
+                            }
+                            zibOn = next
+                        },
+                        evolution = evoMode == "evolution",
+                        slot = evoSlot?.first,
+                        art = evoSlot?.second,
                         installed = installed,
                         launching = launching,
                         busy = busy,
-                        downloadUrl = downloadUrl,
-                        postVersion = postVersion,
+                        onlineEnabled = onlineEnabled,
                         onLaunch = onLaunch,
                         onDownload = { downloadUrl?.let(onOpenUrl) },
                         onImport = ::importGame,
                         onOnline = onOnline,
-                        onlineEnabled = onlineEnabled,
-                        onOpenUrl = onOpenUrl,
                     )
-                    news()
                     Spacer(Modifier.height(12.dp))
                 }
             }
@@ -3614,17 +3678,10 @@ private fun MaterialSettingsScreen(
             MaterialSettingsSection("Sistema") {
                 MaterialSettingRow(
                     icon = Icons.Filled.SystemUpdate,
-                    title = "Versión de la app: $appVersion",
-                    subtitle = "Actualizaciones: busca, descarga e instala",
+                    title = "Reloaded Evolution $appVersion",
+                    subtitle = "por Navilan · créditos y versión",
                     enabled = true,
-                    onClick = {
-                        if (onUpdates != null) onUpdates()
-                        else scope.launch {
-                            val found = checkForUpdate(appVersion, supportedAbis).getOrNull()
-                            if (found != null) updateFound = found
-                            else snackbar.showSnackbar("Ya tienes la última versión ($appVersion).")
-                        }
-                    },
+                    onClick = onAbout,
                 )
                 MaterialSettingDivider()
                 MaterialSettingRow(
@@ -3811,10 +3868,12 @@ private fun SavesScreen(
     var slots by remember { mutableStateOf<List<SaveSlot>?>(null) }
     var revision by remember { mutableStateOf(0) }
     var deleting by remember { mutableStateOf<Int?>(null) }
+    var njMode by remember { mutableStateOf("original") }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(revision) {
+        njMode = withContext(Dispatchers.IO) { repo.savesMode() }
         slots = withContext(Dispatchers.IO) { repo.saveSlots() }
     }
 
@@ -3905,6 +3964,7 @@ private fun SavesScreen(
             }
 
             val used = list.count { it.name != null }
+            NjSavesTabs(evolution = njMode == "evolution")
             SavesHero(
                 used = used,
                 total = list.size,
@@ -3930,6 +3990,7 @@ private fun SavesScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                                 rowSlots.forEach { slot ->
                                     SaveSlotCard(
+                                        evolution = njMode == "evolution",
                                         slot = slot,
                                         art = remember(slot) { repo.slotArt(slot) },
                                         onExport = {
@@ -3962,6 +4023,7 @@ private fun SavesScreen(
             } else {
                 list.forEach { slot ->
                     SaveSlotCard(
+                        evolution = njMode == "evolution",
                         slot = slot,
                         art = remember(slot) { repo.slotArt(slot) },
                         onExport = {
@@ -3984,6 +4046,73 @@ private fun SavesScreen(
             }
             Spacer(Modifier.height(BottomNavSpace))
         }
+    }
+}
+
+@Composable
+private fun NjSavesTabs(evolution: Boolean) {
+    val tint = if (evolution) Color(0xFFFDE047) else Color(0xFF7FE3FF)
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // El modo que no se usa: pequeno y apagado, en la esquina.
+        Box(Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.align(Alignment.CenterEnd),
+            ) {
+                Text(
+                    if (evolution) "Original" else "Evolution",
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                )
+            }
+        }
+        // El modo en uso: grande, en el medio, con su sello.
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = tint.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, tint),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 26.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = if (evolution) RoundedCornerShape(5.dp) else CircleShape,
+                    color = tint,
+                    modifier = Modifier.size(22.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            if (evolution) "E" else "O",
+                            color = Color(0xFF161D33),
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+                Text(
+                    if (evolution) "Evolution" else "Original",
+                    color = tint,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+        }
+        Text(
+            if (evolution) "Mod encendido: se usan las partidas de Evolution."
+            else "Mod apagado: se usan tus partidas originales.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -4018,9 +4147,6 @@ private fun SavesHero(
                 )
             }
             Spacer(Modifier.width(16.dp))
-            TextButton(onClick = onImportAll) { Text("Importar todo") }
-            Spacer(Modifier.width(4.dp))
-            OutlinedButton(onClick = onExportAll, shape = RoundedCornerShape(10.dp)) { Text("Exportar todo") }
         }
     }
 }
@@ -4034,9 +4160,11 @@ private fun SaveSlotCard(
     modifier: Modifier = Modifier,
     art: SlotArt = SlotArt(),
     wide: Boolean = false,
+    evolution: Boolean = false,
 ) {
     val filled = slot.name != null
     val scheme = MaterialTheme.colorScheme
+    val njTint = if (evolution) Color(0xFFFDE047) else Color(0xFF7FE3FF)
     val shape = RoundedCornerShape(16.dp)
     val portraitSize = if (wide) 104.dp else 84.dp
     val pkmnSize = if (wide) 84.dp else 64.dp
@@ -4044,7 +4172,7 @@ private fun SaveSlotCard(
     Surface(
         shape = shape,
         color = if (filled) scheme.surfaceContainerLow else scheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = if (filled) 0.9f else 0.55f)),
+        border = BorderStroke(1.dp, if (filled) njTint.copy(alpha = 0.6f) else scheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(Modifier.fillMaxWidth()) {
@@ -4119,13 +4247,13 @@ private fun SaveSlotCard(
                 modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onImport, shape = RoundedCornerShape(10.dp)) {
+                TextButton(onClick = onImport, shape = RoundedCornerShape(10.dp), colors = ButtonDefaults.textButtonColors(contentColor = njTint)) {
                     Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Importar")
                 }
                 Spacer(Modifier.width(4.dp))
-                TextButton(onClick = onExport, enabled = filled, shape = RoundedCornerShape(10.dp)) {
+                TextButton(onClick = onExport, enabled = filled, shape = RoundedCornerShape(10.dp), colors = ButtonDefaults.textButtonColors(contentColor = njTint)) {
                     Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Exportar")
@@ -4133,10 +4261,26 @@ private fun SaveSlotCard(
                 Spacer(Modifier.weight(1f))
                 if (filled) {
                     Text(
-                        "Guardada",
+                        if (evolution) "Evolution" else "Original",
                         style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
+                        color = njTint,
                     )
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = if (evolution) RoundedCornerShape(4.dp) else CircleShape,
+                        color = njTint,
+                        modifier = Modifier.size(20.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                if (evolution) "E" else "O",
+                                color = Color(0xFF161D33),
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
                 }
             }
         }
@@ -4289,6 +4433,38 @@ private fun ModsScreen(
                             )
                         }
                     }
+                }
+            }
+            if (mods.isNotEmpty()) {
+                var toDelete by remember { mutableStateOf<ModEntry?>(null) }
+                mods.forEach { mod ->
+                    OutlinedButton(
+                        onClick = { toDelete = mod },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.extraLarge,
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Eliminar ${mod.name}")
+                    }
+                }
+                toDelete?.let { mod ->
+                    AlertDialog(
+                        onDismissRequest = { toDelete = null },
+                        title = { Text("Eliminar mod") },
+                        text = { Text("Se borra «${mod.name}». Tus partidas no se tocan y el juego vuelve a sus archivos originales al abrirlo.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                val result = repo.deleteMod(mod)
+                                toDelete = null
+                                revision++
+                                scope.launch {
+                                    snackbar.showSnackbar(result.fold({ "Mod eliminado." }, { "No pude eliminarlo: ${it.message}" }))
+                                }
+                            }) { Text("Eliminar") }
+                        },
+                        dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancelar") } },
+                    )
                 }
             }
             Spacer(Modifier.height(BottomNavSpace))
@@ -5066,6 +5242,64 @@ private fun OnlineScreen(
                 )
             }
 
+            // === NJ-Lan: servidor ===
+            Column(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "SERVIDOR LAN",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = scheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, scheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    BasicTextField(
+                        value = config.server,
+                        onValueChange = {
+                            config = config.copy(server = it.trim().take(40))
+                            saved = false
+                        },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(color = scheme.onSurface),
+                        cursorBrush = SolidColor(scheme.primary),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp),
+                    )
+                }
+                Text(
+                    "CÓMO JUGAR POR LAN (MANUAL)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = scheme.primary,
+                )
+                Text(
+                    "El que crea la partida (anfitrión):\n" +
+                        "1. Escribe 0.0.0.0:7777 en Servidor.\n" +
+                        "2. Pulsa Guardar y jugar.\n" +
+                        "3. Entra al Mundo LAN: arriba verás tu IP (por ejemplo 192.168.0.74:7777).\n" +
+                        "4. Pásale esa IP a tu amigo.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Text(
+                    "El que se une:\n" +
+                        "1. Escribe la IP del anfitrión con :7777 (por ejemplo 192.168.0.74:7777).\n" +
+                        "2. Pulsa Guardar y jugar.\n" +
+                        "3. Entra al Mundo LAN.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Text(
+                    "El anfitrión tiene que entrar primero. Los dos en la misma wifi. " +
+                        "Escribe auto para volver a la búsqueda automática.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+
             // === Estado guardado / error ===
             if (error != null) {
                 Surface(
@@ -5183,7 +5417,7 @@ private fun OnlineScreen(
                             )
                             HorizontalDivider()
                             Text(
-                                "Servidor: ${if (config.server == OnlineEngineConfig.DEFAULT_ZIBELAN_SERVER) "comunitario de Zibelan" else "personalizado"} · Sala: ${config.room.ifBlank { "mundo" }}",
+                                "Servidor: ${if (config.server == OnlineEngineConfig.DEFAULT_ZIBELAN_SERVER) "Navilan" else "personalizado"} · Sala: ${config.room.ifBlank { "mundo" }}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
                             )
@@ -5193,7 +5427,7 @@ private fun OnlineScreen(
             }
 
             Text(
-                "El servidor Zibelan lo aloja la comunidad. Reloaded Online solo guarda tu nombre y la conexión; el motor nativo se encarga del resto.",
+                "Navilan: el anfitrion pone 0.0.0.0:7777 y los demas la IP del anfitrion con :7777.",
                 style = MaterialTheme.typography.labelSmall,
                 color = scheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -5246,6 +5480,21 @@ private fun AboutScreen(appVersion: String, logo: Painter?, onOpenUrl: (String) 
             Spacer(Modifier.height(8.dp))
 
             AboutHeader(appVersion = appVersion, logo = logo)
+
+            AboutSection("CRÉDITOS") {
+                AboutCard {
+                    AboutPersonRow(Icons.Filled.CatchingPokemon, "Fer", "Pokémon Reloaded · creador del juego", "")
+                    AboutPersonRow(Icons.Filled.Person, "Klisee", "Reloaded OpenGMK · app original en la que se basa esta", "")
+                    AboutPersonRow(Icons.Filled.Language, "Zibelan", "Reloaded Online · modo online original", "")
+                    AboutPersonRow(Icons.Filled.Memory, "OpenGMK", "Motor · ejecuta el juego de Game Maker 8", "")
+                    AboutPersonRow(Icons.Filled.SportsEsports, "Navilan", "Reloaded Evolution · LAN, combates y esta versión", "")
+                }
+                Text(
+                    "Proyecto de fans, no oficial y sin ánimo de lucro. Pokémon y sus nombres pertenecen a sus dueños.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             AboutSection("EL JUEGO") {
                 AboutCard {
@@ -5404,13 +5653,13 @@ private fun AboutHeader(appVersion: String, logo: Painter?) {
             Spacer(Modifier.width(18.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    "Reloaded OpenGMK",
+                    "Reloaded Evolution",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "Launcher para Pokémon Reloaded",
+                    "por Navilan · cliente fan de Pokémon Reloaded",
                     style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurfaceVariant,
                 )
@@ -5418,7 +5667,6 @@ private fun AboutHeader(appVersion: String, logo: Painter?) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AboutBadge("v$appVersion")
                     AboutBadge(platformLabel())
-                    AboutBadge("Beta")
                 }
             }
         }

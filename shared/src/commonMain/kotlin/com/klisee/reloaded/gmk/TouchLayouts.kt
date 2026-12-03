@@ -4,6 +4,7 @@ package com.klisee.reloaded.gmk
 enum class TouchProfile(val id: String, val title: String, val description: String) {
     WORLD("world", "Exploración", "Controles para caminar por el mundo."),
     BATTLE("battle", "Combate", "Perfil compartido por Pokémon salvajes y entrenadores."),
+    LAN("lan", "LAN/Online", "Combates LAN: atacar (Z X C V), SEL para cambiar, A objeto, M mecánica y Huir."),
     DIALOG("dialog", "Diálogos", "Controles de los diálogos; por defecto, el botón para avanzar."),
     CHARACTER("character", "Personaje", "Selección de personaje. Las flechas originales siguen al personaje; al editarlas, quedan en la posición elegida."),
     CHOICE("choice", "Opciones", "Joystick y Z/X para responder las listas de opciones."),
@@ -48,21 +49,22 @@ object TouchLayouts {
         TouchControlSpec("alpha7", "7", 0.732f, 0.055f, 0.020f, setOf(TouchProfile.WORLD), null),
         TouchControlSpec("sel_world", "SEL", 0.300f, 0.760f, 0.038f, setOf(TouchProfile.WORLD), "sel_world.png"),
         TouchControlSpec("space", "PKM", 0.300f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "space.png", aspect = 1.000000f),
+        TouchControlSpec("huir", "Huir", 0.060f, 0.180f, 0.026f, setOf(TouchProfile.LAN), "huir.png", aspect = 1.000000f),
         TouchControlSpec("o", "O", 0.372f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "o.png", aspect = 1.000000f),
-        TouchControlSpec("m", "M", 0.444f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "m.png", aspect = 1.000000f),
+        TouchControlSpec("m", "M", 0.444f, 0.145f, 0.022f, setOf(TouchProfile.LAN, TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "m.png", aspect = 1.000000f),
         TouchControlSpec("e", "E", 0.516f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "e.png", aspect = 1.000000f),
         TouchControlSpec("chat", "Chat", 0.588f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "t.png", aspect = 1.000000f),
         TouchControlSpec("g", "G", 0.804f, 0.055f, 0.020f, setOf(TouchProfile.WORLD), null, aspect = 1.000000f),
         TouchControlSpec("l", "L", 0.660f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "l.png", aspect = 1.000000f),
         TouchControlSpec("p", "P", 0.732f, 0.145f, 0.022f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "p.png", aspect = 1.000000f),
-        TouchControlSpec("z", "Z", 0.865f, 0.851f, 0.033f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.CHOICE, TouchProfile.MENU_NAV), "z.png", aspect = 1.000000f),
-        TouchControlSpec("x", "X", 0.933f, 0.700f, 0.033f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.CHOICE, TouchProfile.MENU_NAV), "x.png", aspect = 1.000000f),
-        TouchControlSpec("c", "C", 0.797f, 0.700f, 0.033f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE), "c.png", aspect = 1.000000f),
-        TouchControlSpec("v", "V", 0.865f, 0.549f, 0.033f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE), "v.png", aspect = 1.000000f),
+        TouchControlSpec("z", "Z", 0.865f, 0.851f, 0.033f, setOf(TouchProfile.LAN, TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.CHOICE, TouchProfile.MENU_NAV), "z.png", aspect = 1.000000f),
+        TouchControlSpec("x", "X", 0.933f, 0.700f, 0.033f, setOf(TouchProfile.LAN, TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.CHOICE, TouchProfile.MENU_NAV), "x.png", aspect = 1.000000f),
+        TouchControlSpec("c", "C", 0.797f, 0.700f, 0.033f, setOf(TouchProfile.LAN, TouchProfile.WORLD, TouchProfile.BATTLE), "c.png", aspect = 1.000000f),
+        TouchControlSpec("v", "V", 0.865f, 0.549f, 0.033f, setOf(TouchProfile.LAN, TouchProfile.WORLD, TouchProfile.BATTLE), "v.png", aspect = 1.000000f),
         TouchControlSpec("b", "B", 0.712f, 0.840f, 0.026f, setOf(TouchProfile.BATTLE, TouchProfile.SAFARI), "b.png", aspect = 1.000000f),
-        TouchControlSpec("s", "S", 0.712f, 0.700f, 0.026f, setOf(TouchProfile.BATTLE), "s.png", aspect = 1.000000f),
-        TouchControlSpec("pkmn", "SEL", 0.300f, 0.760f, 0.038f, setOf(TouchProfile.BATTLE), "pkmn.png", aspect = 1.000000f),
-        TouchControlSpec("a", "A", 0.640f, 0.900f, 0.024f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "a.png", aspect = 1.000000f),
+        TouchControlSpec("s", "S", 0.712f, 0.700f, 0.026f, setOf(TouchProfile.LAN, TouchProfile.BATTLE), "s.png", aspect = 1.000000f),
+        TouchControlSpec("pkmn", "SEL", 0.300f, 0.760f, 0.038f, setOf(TouchProfile.LAN, TouchProfile.BATTLE), "pkmn.png", aspect = 1.000000f),
+        TouchControlSpec("a", "A", 0.640f, 0.900f, 0.024f, setOf(TouchProfile.LAN, TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "a.png", aspect = 1.000000f),
         TouchControlSpec("n", "N", 0.640f, 0.760f, 0.024f, setOf(TouchProfile.WORLD, TouchProfile.SAFARI), "n.png", aspect = 1.000000f),
         TouchControlSpec("return", "OK", 0.500f, 0.945f, 0.032f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "return.png", aspect = 1.000000f),
         TouchControlSpec("escape", "ESC", 0.400f, 0.905f, 0.026f, setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.SAFARI), "escape.png", aspect = 1.000000f),
@@ -77,7 +79,7 @@ object TouchLayouts {
         TouchControlSpec("box_s", "S", 0.712f, 0.700f, 0.026f, setOf(TouchProfile.MENU), null, aspect = 1.000000f),
         TouchControlSpec("box_o", "O", 0.712f, 0.840f, 0.026f, setOf(TouchProfile.MENU), null, aspect = 1.000000f),
         TouchControlSpec("joystick", "Joystick", .135f, .700f, .200f,
-            setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.CHOICE, TouchProfile.MENU_NAV), "joystick-base.png", joystick = true),
+            setOf(TouchProfile.WORLD, TouchProfile.BATTLE, TouchProfile.CHOICE, TouchProfile.MENU_NAV, TouchProfile.LAN), "joystick-base.png", joystick = true),
         // Optional keys: empty profiles means "not part of any profile by default". The editor
         // offers them under "Agregar botón" for every profile, and the engine only draws them where
         // the saved layout has an entry for them.
@@ -94,7 +96,7 @@ object TouchLayouts {
     fun availableFor(profile: TouchProfile) = if (profile == TouchProfile.MENU)
         controls.filter { TouchProfile.MENU in it.profiles || it.profiles.isEmpty() }
     else
-        controls.filter { (!it.joystick || profile in it.profiles) && !(profile == TouchProfile.WORLD && it.id.startsWith("alpha")) && (it.id != "sel_world" || profile == TouchProfile.WORLD) && (it.id != "pkmn" || profile == TouchProfile.BATTLE) }
+        controls.filter { (!it.joystick || profile in it.profiles) && !(profile == TouchProfile.WORLD && it.id.startsWith("alpha")) && (it.id != "sel_world" || profile == TouchProfile.WORLD) && (it.id != "pkmn" || profile == TouchProfile.BATTLE || profile == TouchProfile.LAN) }
     fun controlsFor(profile: TouchProfile, values: Map<String, TouchPlacement> = emptyMap()) =
         availableFor(profile).filter { profile in it.profiles || key(profile, it) in values }
     fun added(profile: TouchProfile, spec: TouchControlSpec) = profile !in spec.profiles
@@ -119,6 +121,9 @@ object TouchLayouts {
         "battle/m" to TouchPlacement(0.860f, 0.330f),
         "battle/a" to TouchPlacement(0.755f, 0.448f),
         "battle/s" to TouchPlacement(0.700f, 0.650f),
+        "lan/m" to TouchPlacement(0.860f, 0.330f),
+        "lan/a" to TouchPlacement(0.755f, 0.448f),
+        "lan/s" to TouchPlacement(0.700f, 0.650f),
         "menu/box_z" to TouchPlacement(0.865f, 0.851f),
         "menu/box_x" to TouchPlacement(0.933f, 0.700f),
         "menu/box_s" to TouchPlacement(0.712f, 0.700f),

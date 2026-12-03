@@ -420,7 +420,7 @@ struct SkinSlot {
     /// when it is drawn. Most of the artwork is square and this makes no difference for it.
     aspect: f32,
     custom: bool,
-    context: u8,
+    context: u16,
     has_art: bool,
 }
 
@@ -1277,7 +1277,7 @@ fn load_skin(gl: &gl::Gl) -> (GLuint, [Option<SkinSlot>; MAX_SKIN_SLOTS]) {
     let mut slots: [Option<SkinSlot>; MAX_SKIN_SLOTS] = [None; MAX_SKIN_SLOTS];
     // Same folder the launcher writes `controls.conf` and `layout.conf` to.
     let dir = crate::android_main::storage_dir().to_string_lossy().into_owned();
-    let mut images: Vec<(&'static str, image::RgbaImage, bool, u8, bool)> = Vec::new();
+    let mut images: Vec<(&'static str, image::RgbaImage, bool, u16, bool)> = Vec::new();
     let load = |name: &str, fallback: &str| {
         image::open(format!("{}/touch-sprites-active/{}.png", dir, name)).ok().map(|img| (img,true))
             .or_else(|| image::open(format!("{}/{}", dir, fallback)).ok().map(|img| (img,false)))
@@ -1307,7 +1307,7 @@ fn load_skin(gl: &gl::Gl) -> (GLuint, [Option<SkinSlot>; MAX_SKIN_SLOTS]) {
             images.push((control.name, image, custom,0,true));
         }
     }
-    for(prefix,context)in[("world",crate::touch_controls::WORLD),("battle",crate::touch_controls::BATTLE)]{
+    for(prefix,context)in[("world",crate::touch_controls::WORLD),("battle",crate::touch_controls::BATTLE),("battle",crate::touch_controls::LAN)]{
         for name in["m","e","p","l","t","space","a"]{
             let original=std::path::Path::new(&format!("{}/touch-sprites-active/{}__{}.original",dir,prefix,name)).is_file();
             let scoped=format!("{}/touch-sprites-active/{}__{}.png",dir,prefix,name);
@@ -4214,7 +4214,7 @@ impl RendererTrait for RendererImpl {
                 // before the music starts, so the signal is the first sound being heard. The module
                 // owns the one-shot, the no-audio timeout, the error path and the destroy latch; a
                 // second driver here just makes sure the first sound is seen even if the pump is late.
-                crate::game_ready::poll(crate::game::audio::sound_started());
+                crate::game_ready::poll(crate::game::audio::sound_started() || crate::android_main::nj_tool_painted());
             }
 
             // On Intel, glBlitFrameBuffer just does nothing if the scissor box is too big, which it

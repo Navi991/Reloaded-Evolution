@@ -66,7 +66,7 @@ fn default_zibelan_mode() -> String {
     "world".into()
 }
 fn default_server() -> String {
-    "127.0.0.1:7777".into()
+    "auto".into()
 }
 fn default_name() -> String {
     "Jugador".into()
@@ -229,15 +229,15 @@ pub enum OnlineNoticeKind {
 impl OnlineNoticeKind {
     pub fn title(self) -> &'static str {
         match self {
-            Self::Desync => "Combate online",
-            _ => "Reloaded Online",
+            Self::Desync => "Combate LAN",
+            _ => "Navilan",
         }
     }
 
     pub fn message(self) -> &'static str {
         match self {
             Self::Connected => {
-                "Conectado al mundo online. Ya puedes ver al resto de jugadores del mapa."
+                "Entraste a la partida LAN. Ya puedes ver al resto de jugadores del mapa."
             },
             Self::Full => ConnectionFailure::Full.message(),
             Self::ServerNoResponse => ConnectionFailure::Timeout.message(),
@@ -704,8 +704,20 @@ impl ReloadedOnline {
         let mut online = Self::default();
         online.program_directory = PathBuf::from(program_directory);
         let path = Path::new(program_directory).join("reloaded-online.json");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return online
+        let backup = nj_config_backup(program_directory);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let _ = std::fs::write(&backup, &text);
+                text
+            },
+            Err(_) => match std::fs::read_to_string(&backup) {
+                Ok(text) => {
+                    eprintln!("[nj-lan] ajustes online recuperados de la copia");
+                    let _ = std::fs::write(&path, &text);
+                    text
+                },
+                Err(_) => return online,
+            },
         };
         let config: ReloadedOnlineConfig = match serde_json::from_str(&text) {
             Ok(config) => config,
@@ -818,8 +830,8 @@ impl ReloadedOnline {
         self.battle_checksums.clear();
         self.battle_bye_frame = None;
         self.battle_teams.clear();
-        self.battle_inputs.clear();
-        self.pending_checksums.clear();
+        // NJ-Lan: los IN del rival pueden llegar antes de que este lado empiece;
+        // se filtran por epoch al leerlos, asi que no se borran aqui.
         if self.is_zibelan() {
             self.send_battle_initial_inputs(delay);
         }
@@ -891,6 +903,7 @@ impl ReloadedOnline {
     }
 
     pub fn stop(&mut self) {
+        NJ_HOSTING.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.battle_active {
             self.battle_failure = Some("sesion online detenida".into());
         }
@@ -974,9 +987,49 @@ impl ReloadedOnline {
         self.status = format!("Reloaded Online conectando a {log_server}");
     }
 
+    pub fn nj_server_is_auto(&self) -> bool {
+        let server = self.server.trim();
+        server.is_empty()
+            || server.eq_ignore_ascii_case("auto")
+            || (server.starts_with("127.0.0.1") && !NJ_HOSTING.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// NJ-Lan: el servidor guardado es otro movil (no este).
+    pub fn nj_server_is_remote(&self) -> bool {
+        let server = self.server.trim();
+        !(server.is_empty()
+            || server.eq_ignore_ascii_case("auto")
+            || server.starts_with("127.")
+            || server.starts_with("0.0.0.0"))
+    }
+
+    pub fn nj_set_server(&mut self, server: String) {
+        self.server = server;
+    }
+
     fn connect_zibelan(&mut self, mode: OnlineMode) {
         self.stop();
-        let server = self.server.clone();
+        let mut server = self.server.clone();
+        if server.trim().is_empty() || server.trim().eq_ignore_ascii_case("auto") {
+            server = "0.0.0.0:7777".to_string();
+        }
+        NJ_HOSTING.store(false, std::sync::atomic::Ordering::Relaxed);
+        NJ_VER_SENT.store(false, std::sync::atomic::Ordering::Relaxed);
+        // NJ-Lan: "0.0.0.0:PUERTO" = este movil es el anfitrion.
+        if let Some(port) = server.trim().strip_prefix("0.0.0.0:").map(|p| p.trim().to_string()) {
+            let port_num = port.parse::<u16>().unwrap_or(7777);
+            match std::net::TcpListener::bind(("0.0.0.0", port_num)) {
+                Ok(listener) => {
+                    eprintln!("[nj-lan] servidor LAN escuchando en el puerto {port_num}");
+                    thread::spawn(move || reloaded_online_net::lan::serve(listener));
+                    let nj_name = self.local_name.clone();
+                    thread::spawn(move || nj_broadcast(port_num, nj_name));
+                },
+                Err(error) => eprintln!("[nj-lan] servidor ya activo o puerto ocupado: {error}"),
+            }
+            NJ_HOSTING.store(true, std::sync::atomic::Ordering::Relaxed);
+            server = format!("127.0.0.1:{port_num}");
+        }
         let name = self.local_name.clone();
         let room = self.room_name.clone();
         let trainer_id = self.world_trainer_id.clone();
@@ -1009,7 +1062,7 @@ impl ReloadedOnline {
                             },
                             reloaded_online_net::roz::WorldHandshakeOutcome::Failed => {
                                 return Err(format!(
-                                    "El servidor del mundo online no responde (estado {status})."
+                                    "La partida LAN no responde (estado {status})."
                                 ))
                             },
                         }
@@ -1028,7 +1081,7 @@ impl ReloadedOnline {
         self.connection_mode = Some(mode);
         self.connect_deadline = Some(Instant::now() + CONNECT_WATCHDOG);
         self.handshake_deadline = None;
-        self.status = format!("Zibelan conectando a {log_server}");
+        self.status = format!("Navilan conectando a {log_server}");
     }
 
     pub fn status(&self) -> &str {
@@ -1216,6 +1269,26 @@ impl ReloadedOnline {
             eprintln!("[online] target cercano id={id} name={name} local={}", self.local_name);
         }
         selected
+    }
+
+    /// NJ-Lan: lista de jugadores con lo que ya sabe este movil.
+    pub fn nj_local_list(&self, room: i32) -> Vec<String> {
+        let mut out = vec![format!("{} (tu)", self.local_name)];
+        for remote in self.remotes.values() {
+            let place = if remote.room == room { "en tu mapa" } else { "en otro mapa" };
+            out.push(format!("{} - {place}", remote.name));
+        }
+        out
+    }
+
+    /// NJ-Lan: texto del bocadillo mientras esperas que el otro acepte.
+    pub fn nj_waiting_text(&self) -> Option<String> {
+        let (target, _kind) = self.pending_request.as_ref()?;
+        let name = self.remotes.get(target).map(|remote| remote.name.clone()).unwrap_or_default();
+        if name.trim().is_empty() {
+            return Some("Esperando respuesta...".to_string())
+        }
+        Some(format!("Esperando a que {} acepte...", name.trim()))
     }
 
     pub fn send_request(&mut self, target: u64, kind: &str) -> bool {
@@ -1449,6 +1522,16 @@ impl ReloadedOnline {
         }
         let Some(state) = local_state(room, assets) else { return };
         let room_changed = self.last_world_room != Some(state.0);
+        {
+            static NJ_ROOM: std::sync::Mutex<Option<(i32, Instant)>> = std::sync::Mutex::new(None);
+            let mut seen = NJ_ROOM.lock().unwrap_or_else(|e| e.into_inner());
+            if (*seen).map(|(r, _)| r) != Some(state.0) {
+                *seen = Some((state.0, Instant::now()));
+            }
+            if (*seen).map_or(false, |(_, since)| since.elapsed() < Duration::from_millis(200)) {
+                return
+            }
+        }
         let key = format!(
             "{}|{}|{}|{}|{}|{}|{}|{}",
             state.0,
@@ -1460,6 +1543,8 @@ impl ReloadedOnline {
             state.6.to_bits(),
             state.8
         );
+        let nj_f = nj_follower();
+        let key = format!("{key}|{}", nj_f.as_deref().unwrap_or(""));
         let changed = self.last_world_key.as_deref() != Some(key.as_str());
         if !room_changed && !changed && self.last_send.elapsed() < Duration::from_secs(1) {
             return
@@ -1467,12 +1552,23 @@ impl ReloadedOnline {
         self.last_send = Instant::now();
         self.last_world_room = Some(state.0);
         self.last_world_key = Some(key);
-        let parts = if state.8 {
+        let mut parts: String = if state.8 {
             format!("S,{},{},0,0,{},{}", state.3, state.4, state.5, state.6)
         } else {
             "-".into()
         };
+        if state.8 {
+            if let Some(follower) = nj_f.as_ref().filter(|_| !nj_zibelan()) {
+                parts.push(';');
+                parts.push_str(follower);
+            }
+        }
         let Some(Connection::Ready(Backend::Zibelan(client))) = &self.connection else { return };
+        if !nj_zibelan() && !NJ_VER_SENT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let version = nj_game_version(assets);
+            eprintln!("[nj-lan] version del juego {version}");
+            let _ = client.send_raw_line(&format!("NJVER {version}|{}", nj_mod_name()));
+        }
         if room_changed {
             let _ = client.world_sync();
         }
@@ -1847,9 +1943,9 @@ impl ReloadedOnline {
                 let status = match &backend {
                     Backend::Json(_) => "Reloaded Online conectado".to_string(),
                     Backend::Zibelan(_) if self.connection_mode == Some(OnlineMode::ZibelanLobby) => {
-                        "Zibelan lobby conectado; esperando rival".to_string()
+                        "Navilan lobby conectado; esperando rival".to_string()
                     },
-                    Backend::Zibelan(_) => "Zibelan conectado; esperando WOK".to_string(),
+                    Backend::Zibelan(_) => "Navilan conectado; esperando WOK".to_string(),
                 };
                 let zibelan = matches!(backend, Backend::Zibelan(_));
                 self.connection = Some(Connection::Ready(backend));
@@ -2005,12 +2101,12 @@ impl ReloadedOnline {
             RozEvent::Welcome { version, id } => {
                 self.apply_local_id(Some(id));
                 self.notice = None;
-                self.announce_welcome("Zibelan", id, Some(version), None);
+                self.announce_welcome("Navilan", id, Some(version), None);
                 self.handshake_deadline = Some(Instant::now() + HANDSHAKE_WATCHDOG);
             },
             RozEvent::Wait => {
                 self.handshake_deadline = None;
-                self.status = "Zibelan: esperando rival".into();
+                self.status = "Navilan: esperando rival".into();
             },
             RozEvent::Start { side, peer } => {
                 self.handshake_deadline = None;
@@ -2029,16 +2125,17 @@ impl ReloadedOnline {
                     });
                     eprintln!("[online] START acepta solicitud target={target} kind={kind}");
                 }
-                self.status = format!("Zibelan: combate contra {peer} (lado {side})");
+                self.status = format!("Navilan: combate contra {peer} (lado {side})");
             },
             RozEvent::WorldJoined { side, id } => {
                 eprintln!("[online] WOK side={side}");
+                NJ_RECONNECT_TRIES.store(0, std::sync::atomic::Ordering::Relaxed);
                 self.handshake_deadline = None;
                 if let Some(id) = id {
                     let changed = self.local_id != Some(id);
                     self.apply_local_id(Some(id));
                     if changed {
-                        self.announce_welcome("Zibelan", id, None, None);
+                        self.announce_welcome("Navilan", id, None, None);
                     }
                 }
                 if self.connection_mode != Some(OnlineMode::ZibelanLobby) {
@@ -2047,7 +2144,7 @@ impl ReloadedOnline {
                 self.side = side;
                 self.status = match &self.welcome_notice {
                     Some(notice) => format!("{notice} | mundo conectado (lado {side})"),
-                    None => format!("Zibelan: mundo conectado (lado {side})"),
+                    None => format!("Navilan: mundo conectado (lado {side})"),
                 };
             },
             RozEvent::Full { world } => {
@@ -2068,6 +2165,12 @@ impl ReloadedOnline {
             },
             RozEvent::Input { epoch, frame, mask } => {
                 let id = self.battle_peer.unwrap_or(0);
+                {
+                    static NJ_INS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    if NJ_INS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 30 {
+                        eprintln!("[nj-battle] IN recibido epoch={epoch} frame={frame} mask={mask} peer={id} activo={}", self.battle_active);
+                    }
+                }
                 let checksum = self.pending_checksums.remove(&(epoch, frame)).unwrap_or(0);
                 self.battle_inputs.push(IncomingBattleInput {
                     id,
@@ -2125,6 +2228,8 @@ impl ReloadedOnline {
             },
             RozEvent::WorldAnswer { id, answer } => {
                 eprintln!("[online] WANS top id={id} answer={answer}");
+                nj_note_answer(answer as i32);
+                self.pending_request = None;
                 self.responses.push(IncomingResponse {
                     id,
                     name: self.remote_name(id),
@@ -2281,8 +2386,24 @@ impl ReloadedOnline {
             },
             "WANS" => {
                 let (id_text, answer_text) = payload.split_once(' ').unwrap_or((payload, ""));
+                let (answer_text, extra) = answer_text.trim().split_once(' ').unwrap_or((answer_text.trim(), ""));
                 if let (Ok(id), Ok(answer)) = (id_text.parse::<u64>(), answer_text.trim().parse::<i32>()) {
-                    eprintln!("[online] WANS recibido id={id} answer={answer}");
+                    eprintln!("[online] WANS recibido id={id} answer={answer} {extra}");
+                    nj_note_answer(answer);
+                    if answer == -2 && !extra.is_empty() {
+                        let (theirs, mine) = extra.split_once('\u{1f}').unwrap_or((extra, "original"));
+                        let who = self.remote_name(id);
+                        let text = match (theirs == "original", mine == "original") {
+                            (false, true) => format!("Debes tener el mod {theirs} instalado para combatir contra {who}."),
+                            (true, false) => format!("{who} no tiene el mod {mine}. Desactivalo para combatir con el."),
+                            (false, false) if theirs != mine => format!("{who} usa el mod {theirs} y tu {mine}: necesitais el mismo."),
+                            _ => "Se cancelo la solicitud: teneis juegos distintos.".to_string(),
+                        };
+                        if let Ok(mut guard) = NJ_REJECT_REASON.lock() {
+                            *guard = Some(text);
+                        }
+                    }
+                    self.pending_request = None;
                     self.responses.push(IncomingResponse { id, name: self.remote_name(id), accept: answer == 1 });
                 }
             },
@@ -2562,6 +2683,10 @@ impl ReloadedOnline {
         self.remotes
             .entry(id)
             .and_modify(|remote| {
+                if remote.room != room || (remote.x - x).abs() + (remote.y - y).abs() > 96.0 {
+                    remote.render_x = x;
+                    remote.render_y = y;
+                }
                 remote.name = name.clone();
                 remote.room = room;
                 remote.x = x;
@@ -2755,8 +2880,8 @@ fn plan_battle_sprite(
 
 fn part_depth(remote: &Remote, part: &RemotePart) -> f64 {
     match part.kind {
-        RemotePartKind::Player { .. } => -(remote.render_y / 100.0) - 0.01,
-        RemotePartKind::Pokemon { .. } => -((remote.render_y + part.dy) / 100.0),
+        RemotePartKind::Player { .. } => nj_depth_for(remote.room, remote.render_y) - 0.01,
+        RemotePartKind::Pokemon { .. } => nj_depth_for(remote.room, remote.render_y + part.dy),
     }
 }
 
@@ -2819,6 +2944,103 @@ fn load_pokemon_sprite(renderer: &mut Renderer, path: &Path) -> Result<Box<asset
 }
 
 /// Returns (room, x, y, sprite, frame, xs, ys, angle, visible, bbox, depth, blend, alpha).
+const NJ_DISCOVERY_PORT: u16 = 7778;
+
+fn nj_broadcast(port: u16, name: String) {
+    let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else { return };
+    let _ = socket.set_broadcast(true);
+    let clean: String = name.chars().filter(|c| !c.is_control()).take(24).collect();
+    let message = format!("NAVILAN {port} {clean}");
+    eprintln!("[nj-lan] anunciando la partida en la red: {message}");
+    loop {
+        if !NJ_HOSTING.load(std::sync::atomic::Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(500));
+            continue
+        }
+        let _ = socket.send_to(message.as_bytes(), ("255.255.255.255", NJ_DISCOVERY_PORT));
+        if let Some(subnet) = nj_subnet_broadcast() {
+            let _ = socket.send_to(message.as_bytes(), (subnet.as_str(), NJ_DISCOVERY_PORT));
+        }
+        thread::sleep(Duration::from_millis(1000));
+    }
+}
+
+fn nj_subnet_broadcast() -> Option<String> {
+    let ip = nj_local_ip();
+    let mut parts: Vec<&str> = ip.split('.').collect();
+    if parts.len() != 4 {
+        return None
+    }
+    parts[3] = "255";
+    Some(parts.join("."))
+}
+
+pub fn nj_local_ip() -> String {
+    for probe in ["8.8.8.8:80", "192.168.1.1:80", "192.168.0.1:80", "10.0.0.1:80"] {
+        if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if socket.connect(probe).is_ok() {
+                if let Ok(addr) = socket.local_addr() {
+                    let ip = addr.ip();
+                    if !ip.is_unspecified() && !ip.is_loopback() {
+                        return ip.to_string()
+                    }
+                }
+            }
+        }
+    }
+    "desconocida".to_string()
+}
+
+pub fn nj_discover(wait_ms: u64) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    let Ok(socket) = std::net::UdpSocket::bind(("0.0.0.0", NJ_DISCOVERY_PORT)) else {
+        eprintln!("[nj-lan] no pude escuchar el puerto de busqueda");
+        return found
+    };
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(150)));
+    let deadline = Instant::now() + Duration::from_millis(wait_ms);
+    let own_ip = nj_local_ip();
+    let mut buf = [0u8; 256];
+    while Instant::now() < deadline {
+        if let Ok((len, from)) = socket.recv_from(&mut buf) {
+            let text = String::from_utf8_lossy(&buf[..len]).to_string();
+            let mut it = text.splitn(3, ' ');
+            if it.next() != Some("NAVILAN") {
+                continue
+            }
+            let Some(port) = it.next().and_then(|p| p.trim().parse::<u16>().ok()) else { continue };
+            let name = it.next().unwrap_or("Jugador").trim().to_string();
+            let addr = format!("{}:{}", from.ip(), port);
+            if from.ip().to_string() == own_ip || from.ip().is_loopback() {
+                continue
+            }
+            if !found.iter().any(|(a, _)| *a == addr) {
+                eprintln!("[nj-lan] partida encontrada: {name} en {addr}");
+                found.push((addr, name));
+            }
+        }
+    }
+    eprintln!("[nj-lan] busqueda terminada: {} partidas", found.len());
+    found
+}
+
+static NJ_FOLLOWER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn nj_set_follower(value: Option<String>) {
+    if let Ok(mut guard) = NJ_FOLLOWER.lock() {
+        let old_kind = guard.as_deref().map(|s| s.split(',').take(3).collect::<Vec<_>>().join(","));
+        let new_kind = value.as_deref().map(|s| s.split(',').take(3).collect::<Vec<_>>().join(","));
+        if old_kind != new_kind {
+            eprintln!("[nj-lan] acompanante enviado: {}", value.as_deref().unwrap_or("ninguno"));
+        }
+        *guard = value;
+    }
+}
+
+fn nj_follower() -> Option<String> {
+    NJ_FOLLOWER.lock().ok().and_then(|guard| guard.clone())
+}
+
 fn local_state(room: &RoomState, assets: &Assets) -> Option<(i32, f64, f64, i32, i32, f64, f64, f64, bool, [i32; 4], f64, i32, f64)> {
     let object_index = assets
         .objects
@@ -4731,4 +4953,269 @@ mod tests {
 
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+// NJ-Lan: nombre de la partida a la que te unes (None = manual o propia).
+pub static NJ_HOSTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static NJ_JOIN_NAME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn nj_set_join_name(name: Option<String>) {
+    if let Ok(mut slot) = NJ_JOIN_NAME.lock() {
+        *slot = name;
+    }
+}
+
+pub fn nj_welcome() -> String {
+    let tail = "#Veras a los demas jugadores de tu mapa. Con G ves quien esta conectado y donde.";
+    if NJ_HOSTING.load(std::sync::atomic::Ordering::Relaxed) {
+        return format!("Entraste a tu partida LAN!{tail}")
+    }
+    let name = NJ_JOIN_NAME.lock().ok().and_then(|slot| slot.clone());
+    match name {
+        Some(name) if !name.trim().is_empty() => format!("Entraste a la partida LAN de {}!{tail}", name.trim()),
+        _ => format!("Entraste a la partida LAN!{tail}"),
+    }
+}
+
+/// NJ-Lan: huella del juego (scripts + numero de objetos/sprites) para saber si dos jugadores
+/// tienen exactamente el mismo juego.
+pub fn nj_game_version(_assets: &Assets) -> String {
+    NJ_GAME_VERSION.get().cloned().unwrap_or_else(|| "desconocida".to_string())
+}
+
+static NJ_GAME_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// NJ-Lan: huella del .exe del juego (sus bytes, tal cual vienen en el zip). Dos copias del
+/// mismo zip dan siempre la misma; el juego base y el Dinamax dan huellas distintas.
+pub fn nj_init_version(exe: &std::path::Path) {
+    let name = exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let version = match std::fs::read(exe) {
+        Ok(bytes) => {
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for byte in &bytes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            let version = format!("{hash:016x}-{}", bytes.len());
+            eprintln!("[nj-lan] juego: {name} ({} bytes), huella {version}", bytes.len());
+            version
+        },
+        Err(error) => {
+            eprintln!("[nj-lan] no pude leer el .exe para la huella: {error}");
+            format!("sin-huella-{name}")
+        },
+    };
+    let _ = NJ_GAME_VERSION.set(version);
+}
+
+pub static NJ_VER_SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// NJ-Lan: el jugador entro por "auto" (buscar partidas); al volver a entrar se le vuelve a
+/// ensenar la lista aunque la ultima vez se uniera a una IP.
+pub static NJ_LAN_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// NJ-Lan: motivo especial del ultimo rechazo (p. ej. juegos distintos).
+pub static NJ_REJECT_REASON: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub static NJ_RECONNECT_TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static NJ_RECONNECT_OPENED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+pub fn nj_take_reject_reason() -> Option<String> {
+    NJ_REJECT_REASON.lock().ok().and_then(|mut guard| guard.take())
+}
+
+fn nj_note_answer(answer: i32) {
+    if answer == -3 {
+        if let Ok(mut guard) = NJ_REJECT_REASON.lock() {
+            *guard = Some("Ese jugador está ocupado ahora mismo.".to_string());
+        }
+    }
+    if answer == -2 {
+        if let Ok(mut guard) = NJ_REJECT_REASON.lock() {
+            *guard = Some("Se canceló la solicitud: tenéis juegos distintos.".to_string());
+        }
+    }
+}
+
+/// Copia de seguridad de reloaded-online.json fuera de la carpeta del juego, para que el nombre
+/// no se pierda al reimportar el zip.
+fn nj_config_backup(program_directory: &str) -> PathBuf {
+    let dir = Path::new(program_directory);
+    dir.parent().unwrap_or(dir).join("navilan-online.json")
+}
+
+/// NJ-Lan: proporcion depth/y del prota local, guardada POR SALA. Asi la sala del combate
+/// (o un depth 0 tras restaurar el estado) no estropea la del mapa.
+pub static NJ_DEPTH_BY_ROOM: std::sync::Mutex<Option<std::collections::HashMap<i32, (f64, f64)>>> = std::sync::Mutex::new(None);
+static NJ_DEPTH_MISSING_LOGGED: std::sync::Mutex<Option<std::collections::HashSet<i32>>> = std::sync::Mutex::new(None);
+
+pub fn nj_note_local_depth(room: i32, y: f64, depth: f64) {
+    if depth.abs() <= 0.0001 || y.abs() <= 1.0 {
+        return
+    }
+    if let Ok(mut guard) = NJ_DEPTH_BY_ROOM.lock() {
+        let map = guard.get_or_insert_with(std::collections::HashMap::new);
+        let ratio = depth / y;
+        let changed = match map.get(&room) {
+            Some((oy, od)) => {
+                let old = od / oy;
+                (ratio - old).abs() > old.abs() * 0.1
+            }
+            None => true,
+        };
+        map.insert(room, (y, depth));
+        if changed {
+            eprintln!("[nj-lan] profundidad sala {room}: y={y} depth={depth} (proporcion {ratio:.4})");
+        }
+    }
+}
+
+/// Profundidad para una 'y' del mundo en esa sala, con la misma regla que el prota.
+fn nj_depth_for(room: i32, y: f64) -> f64 {
+    if let Some((ly, ld)) = NJ_DEPTH_BY_ROOM.lock().ok().and_then(|guard| guard.as_ref().and_then(|map| map.get(&room).copied())) {
+        return ld / ly * y
+    }
+    if let Ok(mut guard) = NJ_DEPTH_MISSING_LOGGED.lock() {
+        if guard.get_or_insert_with(std::collections::HashSet::new).insert(room) {
+            eprintln!("[nj-lan] sala {room}: aun sin profundidad del prota; uso la regla por defecto");
+        }
+    }
+    -(y / 100.0)
+}
+
+/// NJ-Lan: reloj del juego durante el combate LAN (se guarda el real para devolverlo al acabar).
+pub static NJ_SAVED_CLOCK: std::sync::Mutex<Option<(crate::game::GameClock, u128)>> = std::sync::Mutex::new(None);
+pub static NJ_SESSION_START: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+static NJ_TIME_USES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// NJ-Lan: apunta (una vez) que el juego leyo la hora durante un combate LAN.
+pub fn nj_note_time_use(what: &'static str) {
+    let in_battle = NJ_SAVED_CLOCK.lock().map(|guard| guard.is_some()).unwrap_or(false);
+    if !in_battle {
+        return
+    }
+    if let Ok(mut seen) = NJ_TIME_USES.lock() {
+        if !seen.contains(&what) {
+            seen.push(what);
+            eprintln!("[nj-battle] el combate consulta la hora: {what}");
+        }
+    }
+}
+
+/// NJ-Lan: mascaras aplicadas en el frame de combate anterior (local y rival).
+pub static NJ_PREV_LOCAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static NJ_PREV_REMOTE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+
+impl ReloadedOnline {
+    /// Diagnostico de profundidad: (nombre, sala, x, y, profundidad con la que se dibuja).
+    pub fn nj_remote_debug(&self) -> Vec<(String, i32, f64, f64, f64)> {
+        self.remotes
+            .values()
+            .map(|r| (r.name.clone(), r.room, r.render_x, r.render_y, nj_depth_for(r.room, r.render_y) - 0.01))
+            .collect()
+    }
+}
+
+/// Ultima posicion de cada jugador en el mapa, para dejarlo quieto mientras combate.
+static NJ_LAST_WORLD: std::sync::Mutex<Option<HashMap<u64, (i32, f64, f64, i32, i32, f64, f64)>>> = std::sync::Mutex::new(None);
+
+impl ReloadedOnline {
+    /// (sprite, frame, x, y, xs, ys) de los jugadores que estan en combate y estaban en esta sala.
+    pub fn nj_busy_snapshot(&self, local_room: i32) -> Vec<(i32, i32, f64, f64, f64, f64)> {
+        const BATTLE_ROOMS: [i32; 2] = [191, 461];
+        let mut out = Vec::new();
+        let Ok(mut guard) = NJ_LAST_WORLD.lock() else { return out };
+        let map = guard.get_or_insert_with(HashMap::new);
+        map.retain(|id, _| self.remotes.contains_key(id));
+        for (id, r) in &self.remotes {
+            if BATTLE_ROOMS.contains(&r.room) {
+                if let Some((room, x, y, sprite, frame, xs, ys)) = map.get(id).copied() {
+                    if room == local_room {
+                        out.push((sprite, frame, x, y, xs, ys));
+                    }
+                }
+            } else {
+                map.insert(*id, (r.room, r.render_x, r.render_y, r.sprite, r.frame, r.xs, r.ys));
+            }
+        }
+        out
+    }
+}
+
+
+/// Reloaded Evolution 7.3.11: dentro del Mundo Zibelan no se usa nada de Navilan en el online.
+pub static NJ_ZIBELAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn nj_zibelan() -> bool {
+    NJ_ZIBELAN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Servidor del Mundo Zibelan: mundo.txt de la carpeta del juego (linea 1 IP, linea 2 puerto).
+pub fn nj_zibelan_server(game_dir: &str) -> String {
+    let path = std::path::Path::new(game_dir).join("mundo.txt");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        if let (Some(ip), Some(port)) = (lines.next(), lines.next()) {
+            if port.parse::<u16>().is_ok() {
+                return format!("{ip}:{port}")
+            }
+        }
+    }
+    "64.177.48.215:5000".to_string()
+}
+
+
+impl ReloadedOnline {
+    /// 7.3.14: estado de dibujo de cada jugador remoto (sprite, tamano, fotograma, profundidad).
+    pub fn nj_remote_sprite_debug(&self, assets: &Assets) -> Vec<String> {
+        let mut out = Vec::new();
+        for remote in self.remotes.values() {
+            let mut parts = Vec::new();
+            for part in &remote.parts {
+                let depth = part_depth(remote, part);
+                match part.kind {
+                    RemotePartKind::Player { sprite } => match assets.sprites.get_asset(sprite) {
+                        Some(spr) => parts.push(format!(
+                            "jugador spr={sprite}:{} {}x{} origen=({},{}) fot={}/{} atlas={} xs={:.1} ys={:.1} d={depth:.2}",
+                            String::from_utf8_lossy(spr.name.as_ref()),
+                            spr.width,
+                            spr.height,
+                            spr.origin_x,
+                            spr.origin_y,
+                            part.frame,
+                            spr.frames.len(),
+                            spr.get_atlas_ref(part.frame).is_some(),
+                            part.xs,
+                            part.ys
+                        )),
+                        None => parts.push(format!("jugador spr={sprite} NO EXISTE d={depth:.2}")),
+                    },
+                    RemotePartKind::Pokemon { pkmn, .. } => {
+                        parts.push(format!("pokemon {pkmn} dx={:.0} dy={:.0} d={depth:.2}", part.dx, part.dy))
+                    },
+                }
+            }
+            out.push(format!(
+                "{} sala={} visible={} alpha={:.2} pos=({:.0},{:.0}) destino=({:.0},{:.0}) partes: {}",
+                remote.name,
+                remote.room,
+                remote.visible,
+                remote.alpha,
+                remote.render_x,
+                remote.render_y,
+                remote.x,
+                remote.y,
+                parts.join(" ; ")
+            ));
+        }
+        out
+    }
+}
+
+
+/// 7.3.19: nombre del mod con .exe con el que arranco el juego (None = juego original).
+pub static NJ_MOD_NAME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn nj_mod_name() -> String {
+    NJ_MOD_NAME.lock().ok().and_then(|g| g.clone()).unwrap_or_else(|| "original".to_string())
 }

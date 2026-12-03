@@ -89,6 +89,17 @@ fn try_prepare(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    if let Ok(entries) = fs::read_dir(&backup_root) {
+        for entry in entries.flatten() {
+            let id = entry.file_name().to_string_lossy().to_string();
+            if entry.path().is_dir() && !mods.iter().any(|m| m.id == id) {
+                restore_overlay(root, &entry.path())?;
+                let _ = fs::remove_dir_all(entry.path());
+                eprintln!("[mods] {id} eliminado: archivos originales repuestos");
+            }
+        }
+    }
+
     let active = if master_enabled { mods.iter().filter(|m| m.enabled).count() } else { 0 };
     let menu = mods_dir.join("menu.txt");
     let marker = mods_dir.join("active.flag");

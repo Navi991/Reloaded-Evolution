@@ -55,7 +55,7 @@ data class OnlineEngineConfig(
         const val PROTOCOL_RELAY = "relay"
         const val PROTOCOL_ZIBELAN = "zibelan"
         const val DEFAULT_RELAY_SERVER = "127.0.0.1:7777"
-        const val DEFAULT_ZIBELAN_SERVER = "64.177.48.215:5000"
+        const val DEFAULT_ZIBELAN_SERVER = "auto"
 
         private val ZIBELAN_ALIASES = setOf("zibelan", "roz", "bridge", "remote", "comunidad")
         private val RELAY_ALIASES = setOf("relay", "own", "local", "server", "directo", "direct")

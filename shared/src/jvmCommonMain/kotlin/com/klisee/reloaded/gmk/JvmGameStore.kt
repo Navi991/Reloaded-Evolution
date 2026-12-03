@@ -41,8 +41,20 @@ class JvmGameStore(private val delegate: GameRepository) : GameStore {
 
     override fun slotArt(slot: SaveSlot): SlotArt {
         val art = delegate.slotArt(slot.spriteId, slot.pkmnId)
-        return SlotArt(art.portraitPath, art.pkmnPath)
+        return SlotArt(art.portraitPath, art.pkmnPath, delegate.partyArt(slot.index), delegate.bigArt(slot.index))
     }
+
+    override fun lastSlot(): Int? = delegate.lastSlot()
+    override fun zibelanMode(): Boolean = delegate.zibelanMode()
+    override fun skinOf(slot: Int): Int? = delegate.skinOf(slot)
+    override fun pendingSkin(slot: Int): Int? = delegate.pendingSkin(slot)
+    override fun skinAvailable(skin: Int): Boolean = delegate.skinAvailable(skin)
+    override fun requestSkin(slot: Int, skin: Int) = delegate.requestSkin(slot, skin)
+    override fun toolAvailable(): Boolean = delegate.toolAvailable()
+    override fun requestTool() = delegate.requestTool()
+    override fun skinPreview(skin: Int): String? = delegate.skinPreview(skin)
+    override fun setZibelanMode(on: Boolean) = delegate.setZibelanMode(on)
+    override fun zibelanCheck(): Int = delegate.zibelanCheck()
 
     override fun importSlot(file: PickedFile, index: Int): Result<Int> =
         delegate.importSlot(file.requireJvmFile(), index)
@@ -73,6 +85,12 @@ class JvmGameStore(private val delegate: GameRepository) : GameStore {
         val current = delegate.mods().firstOrNull { it.id == entry.id } ?: return
         delegate.setModEnabled(current, enabled)
     }
+
+    override fun deleteMod(entry: ModEntry): Result<Unit> = delegate.deleteMod(entry.id)
+
+    override fun savesMode(): String = runCatching { delegate.njSyncSaves() }.getOrDefault("original")
+
+    override fun bringOriginalSaves(): Result<Int> = delegate.njBringOriginal()
 
     override fun logText(): String =
         runCatching { delegate.logFile.readText() }.getOrDefault("No pude leer los logs.")
@@ -105,12 +123,14 @@ actual fun formatDate(millis: Long): String =
 
 actual fun readLog(repo: GameStore): String {
     val logcat = runCatching {
-        val process = ProcessBuilder("logcat", "-d", "-v", "brief", "-t", "1500")
+        val process = ProcessBuilder("logcat", "-d", "-v", "brief", "-t", "60000")
             .redirectErrorStream(true)
             .start()
         val output = process.inputStream.bufferedReader().use { it.readText() }
         process.waitFor()
-        output.trim()
+        output.lineSequence()
+            .filter { line -> line.contains("gm8emulator") && !line.contains("[overlay]") && !line.contains("[snd]") }
+            .toList().takeLast(2500).joinToString("\n").trim()
     }.getOrNull()
     val kept = runCatching { repo.logText().takeLast(32_000) }.getOrNull()
     if (!logcat.isNullOrEmpty()) {

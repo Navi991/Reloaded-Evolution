@@ -27,6 +27,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private var njMulticastLock: android.net.wifi.WifiManager.MulticastLock? = null
+
 class MainActivity : ComponentActivity() {
     private fun connectedPads(): List<String> {
         val manager = getSystemService(android.hardware.input.InputManager::class.java) ?: return emptyList()
@@ -42,6 +44,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching {
+            val wifi = applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+            njMulticastLock = wifi.createMulticastLock("navilan").apply { setReferenceCounted(false); acquire() }
+        }
         LegacyMigration.migrate(this, filesDir)
         enableEdgeToEdge()
         setContent {

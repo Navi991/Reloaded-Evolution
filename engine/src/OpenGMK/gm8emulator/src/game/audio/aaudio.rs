@@ -219,6 +219,10 @@ extern "C" fn data_callback(
         },
         None => buffer.iter_mut().for_each(|x| *x = 0.0),
     }
+    // 7.3.32: el probador de ataques arranca en silencio hasta que el combate esta listo.
+    if NJ_MUTE.load(Ordering::Relaxed) {
+        buffer.iter_mut().for_each(|x| *x = 0.0);
+    }
     // Cheap after the first time: the check is skipped once something has been heard.
     if !SOUND.load(Ordering::Relaxed) && buffer.iter().any(|x| *x != 0.0) {
         SOUND.store(true, Ordering::Relaxed);
@@ -280,4 +284,10 @@ pub fn open(
         eprintln!("[aaudio] salida abierta: {} canales @ {} Hz", channels.get(), sample_rate.get());
         Ok((stream as usize, channels, sample_rate, handle))
     }
+}
+
+static NJ_MUTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn nj_mute(on: bool) {
+    NJ_MUTE.store(on, Ordering::Relaxed);
 }

@@ -354,6 +354,18 @@ impl Game {
     /// GML: the original script is never edited, the runtime just answers in its place.
     pub(crate) fn script_result_override(&self, script_id: i32) -> Option<Value> {
         let script = self.assets.scripts.get_asset(script_id)?;
+        let name: &[u8] = script.name.as_ref();
+        if name == b"GetDialogString" || name == b"GetDialogNumber" {
+            if let Ok(mut queue) = crate::game::NJ_AUTO_ANSWERS.lock() {
+                if let Some((text, number)) = queue.pop_front() {
+                    eprintln!("[nj-skin] el truco pregunta ({}) -> {}", String::from_utf8_lossy(name), text.clone().unwrap_or_else(|| number.to_string()));
+                    return Some(match text {
+                        Some(text) => Value::from(text.as_str()),
+                        None => Value::Real(Real::from(number)),
+                    })
+                }
+            }
+        }
         if script.name.as_ref() == b"ValidateCV" {
             eprintln!("[compat] ValidateCV -> 1");
             Some(Value::Real(Real::from(1.0)))
@@ -1144,7 +1156,7 @@ impl Game {
             InstanceVariable::CaptionLives => Ok(self.lives_capt.clone().into()),
             InstanceVariable::CaptionHealth => Ok(self.health_capt.clone().into()),
             InstanceVariable::Fps => Ok(self.fps.into()),
-            InstanceVariable::CurrentTime => Ok(match self.clock {
+            InstanceVariable::CurrentTime => Ok(match { crate::reloaded_online::nj_note_time_use("current_time"); &self.clock } {
                 // When we spoof, it only goes up once per frame anyway, so we can keep it as is.
                 GameClock::SpoofedNanos(t) => ((t / 1_000_000) as u32).into(),
 
@@ -1156,9 +1168,9 @@ impl Game {
             InstanceVariable::CurrentMonth => Ok(self.clock.measure().month().into()),
             InstanceVariable::CurrentDay => Ok(self.clock.measure().day().into()),
             InstanceVariable::CurrentWeekday => Ok(self.clock.measure().weekday().into()),
-            InstanceVariable::CurrentHour => Ok(self.clock.measure().hour().into()),
-            InstanceVariable::CurrentMinute => Ok(self.clock.measure().minute().into()),
-            InstanceVariable::CurrentSecond => Ok(self.clock.measure().second().into()),
+            InstanceVariable::CurrentHour => { crate::reloaded_online::nj_note_time_use("current_hour"); Ok(self.clock.measure().hour().into()) },
+            InstanceVariable::CurrentMinute => { crate::reloaded_online::nj_note_time_use("current_minute"); Ok(self.clock.measure().minute().into()) },
+            InstanceVariable::CurrentSecond => { crate::reloaded_online::nj_note_time_use("current_second"); Ok(self.clock.measure().second().into()) },
             InstanceVariable::EventType => Ok(context.event_type.into()),
             InstanceVariable::EventNumber => Ok(context.event_number.into()),
             InstanceVariable::EventObject => Ok(context.event_object.into()),

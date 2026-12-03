@@ -65,23 +65,25 @@ impl Sticky {
 }
 
 /// Which game states a control is shown in.
-pub const MENU: u8 = 1;
-pub const WORLD: u8 = 2;
-pub const BATTLE: u8 = 4;
+pub const MENU: u16 = 1;
+pub const WORLD: u16 = 2;
+pub const BATTLE: u16 = 4;
 /// A dialogue box is open: only the button that advances it is shown, so nothing covers the text.
-pub const DIALOG: u8 = 8;
+pub const DIALOG: u16 = 8;
 /// A new game asking you to pick your character. That screen is moved with the left and right keys,
 /// so it gets a pair of arrows and nothing else.
-pub const CHARACTER: u8 = 16;
+pub const CHARACTER: u16 = 16;
 /// A modal asking you to pick from a list of options - the preferences the new game asks about right
 /// after the character, drawn over that same screen. The list is walked with the movement keys and
 /// answered with Z and X, so it gets the joystick and those two buttons, and nothing else.
-pub const CHOICE: u8 = 32;
+pub const CHOICE: u16 = 32;
 /// The Safari Zone's catching room: everything the map shows, minus the movement stick and the
 /// attack diamond - none of your own Pokémon fights there - plus the ball, which is the key that
 /// room answers to for throwing. The flee (E), the bag and the rest stay where the map has them.
-pub const SAFARI: u8 = 64;
-pub const MENU_NAV: u8 = 128;
+pub const SAFARI: u16 = 64;
+pub const MENU_NAV: u16 = 128;
+/// NJ-Lan: combates LAN/online (perfil propio y editable).
+pub const LAN: u16 = 256;
 
 /// The puzzle room, from the F3R manifest.
 pub const PUZZLE_ROOM: i32 = f3r::room::PUZZLE;
@@ -116,7 +118,7 @@ pub struct Control {
     pub shape: Shape,
     pub label: Label,
     /// Bitmask of [MENU] / [WORLD] / [BATTLE] states this control belongs to.
-    pub contexts: u8,
+    pub contexts: u16,
 }
 
 /// The joystick is not a button but is customised (and saved) the same way.
@@ -136,6 +138,7 @@ pub const CLASSIC_CONTROLS: &[Control] = &[
     Control { name: crate::field_controls::NAME, key: Key::Alpha1, shape: Shape::Circle { cx: 0.300, cy: 0.760, r: 0.038 }, label: Label::Text("SEL"), contexts: WORLD },
     // Menu / misc keys (second row along the top).
     Control { name: "space", key: Key::Space, shape: Shape::Circle { cx: 0.300, cy: 0.145, r: 0.022 }, label: Label::Text("PKM"), contexts: WORLD | BATTLE | SAFARI },
+    Control { name: "huir", key: Key::Space, shape: Shape::Circle { cx: 0.060, cy: 0.180, r: 0.026 }, label: Label::Text("Huir"), contexts: LAN },
     Control { name: ROTATE_NAME, key: Key::Z, shape: Shape::Circle { cx: 0.935, cy: 0.150, r: 0.036 }, label: Label::Text("Girar"), contexts: 0 },
     Control { name: "f1", key: Key::F1, shape: Shape::Circle { cx: 0.935, cy: 0.300, r: 0.036 }, label: Label::Text("F1"), contexts: 0 },
     Control { name: "box_z", key: Key::Z, shape: Shape::Circle { cx: 0.865, cy: 0.851, r: 0.033 }, label: Label::Text("Z"), contexts: 0 },
@@ -143,7 +146,7 @@ pub const CLASSIC_CONTROLS: &[Control] = &[
     Control { name: "box_s", key: Key::S, shape: Shape::Circle { cx: 0.712, cy: 0.700, r: 0.026 }, label: Label::Text("S"), contexts: 0 },
     Control { name: "box_o", key: Key::O, shape: Shape::Circle { cx: 0.712, cy: 0.840, r: 0.026 }, label: Label::Text("O"), contexts: 0 },
     Control { name: "o", key: Key::O, shape: Shape::Circle { cx: 0.372, cy: 0.145, r: 0.022 }, label: Label::Text("O"), contexts: WORLD | BATTLE | SAFARI },
-    Control { name: "m", key: Key::M, shape: Shape::Circle { cx: 0.444, cy: 0.145, r: 0.022 }, label: Label::Text("M"), contexts: WORLD | BATTLE | SAFARI },
+    Control { name: "m", key: Key::M, shape: Shape::Circle { cx: 0.444, cy: 0.145, r: 0.022 }, label: Label::Text("M"), contexts: WORLD | BATTLE | SAFARI | LAN },
     Control { name: "e", key: Key::E, shape: Shape::Circle { cx: 0.516, cy: 0.145, r: 0.022 }, label: Label::Text("E"), contexts: WORLD | BATTLE | SAFARI },
     Control { name: "chat", key: Key::T, shape: Shape::Circle { cx: 0.588, cy: 0.145, r: 0.022 }, label: Label::Text("Chat"), contexts: WORLD | BATTLE | SAFARI },
     Control { name: "g", key: Key::G, shape: Shape::Circle { cx: 0.804, cy: 0.055, r: 0.020 }, label: Label::Text("G"), contexts: WORLD },
@@ -152,16 +155,16 @@ pub const CLASSIC_CONTROLS: &[Control] = &[
     // Main actions, in the diamond a gamepad's face buttons use: the main one at the bottom, cancel
     // to the right, and the other two on the left and on top. The cluster is about the size of the
     // movement joystick and sits at the same height, so the two thumbs fall in the same place.
-    Control { name: "z", key: Key::Z, shape: Shape::Circle { cx: 0.865, cy: 0.851, r: 0.033 }, label: Label::Text("Z"), contexts: WORLD | BATTLE | CHOICE | MENU_NAV },
-    Control { name: "x", key: Key::X, shape: Shape::Circle { cx: 0.933, cy: 0.700, r: 0.033 }, label: Label::Text("X"), contexts: WORLD | BATTLE | CHOICE | MENU_NAV },
-    Control { name: "c", key: Key::C, shape: Shape::Circle { cx: 0.797, cy: 0.700, r: 0.033 }, label: Label::Text("C"), contexts: WORLD | BATTLE },
-    Control { name: "v", key: Key::V, shape: Shape::Circle { cx: 0.865, cy: 0.549, r: 0.033 }, label: Label::Text("V"), contexts: WORLD | BATTLE },
+    Control { name: "z", key: Key::Z, shape: Shape::Circle { cx: 0.865, cy: 0.851, r: 0.033 }, label: Label::Text("Z"), contexts: WORLD | BATTLE | CHOICE | MENU_NAV | LAN },
+    Control { name: "x", key: Key::X, shape: Shape::Circle { cx: 0.933, cy: 0.700, r: 0.033 }, label: Label::Text("X"), contexts: WORLD | BATTLE | CHOICE | MENU_NAV | LAN },
+    Control { name: "c", key: Key::C, shape: Shape::Circle { cx: 0.797, cy: 0.700, r: 0.033 }, label: Label::Text("C"), contexts: WORLD | BATTLE | LAN },
+    Control { name: "v", key: Key::V, shape: Shape::Circle { cx: 0.865, cy: 0.549, r: 0.033 }, label: Label::Text("V"), contexts: WORLD | BATTLE | LAN },
     // Secondary.
     Control { name: "b", key: Key::B, shape: Shape::Circle { cx: 0.712, cy: 0.840, r: 0.026 }, label: Label::Text("B"), contexts: BATTLE | SAFARI },
-    Control { name: "s", key: Key::S, shape: Shape::Circle { cx: 0.712, cy: 0.700, r: 0.026 }, label: Label::Text("S"), contexts: BATTLE },
+    Control { name: "s", key: Key::S, shape: Shape::Circle { cx: 0.712, cy: 0.700, r: 0.026 }, label: Label::Text("S"), contexts: BATTLE | LAN },
     // Holding this opens the party wheel (see below): each slot is one Pokémon of the team.
-    Control { name: PARTY_NAME, key: Key::Alpha1, shape: Shape::Circle { cx: 0.300, cy: 0.760, r: 0.038 }, label: Label::Text("SEL"), contexts: BATTLE },
-    Control { name: "a", key: Key::A, shape: Shape::Circle { cx: 0.640, cy: 0.900, r: 0.024 }, label: Label::Text("A"), contexts: WORLD | BATTLE | SAFARI },
+    Control { name: PARTY_NAME, key: Key::Alpha1, shape: Shape::Circle { cx: 0.300, cy: 0.760, r: 0.038 }, label: Label::Text("SEL"), contexts: BATTLE | LAN },
+    Control { name: "a", key: Key::A, shape: Shape::Circle { cx: 0.640, cy: 0.900, r: 0.024 }, label: Label::Text("A"), contexts: WORLD | BATTLE | SAFARI | LAN },
     Control { name: "n", key: Key::N, shape: Shape::Circle { cx: 0.640, cy: 0.760, r: 0.024 }, label: Label::Text("N"), contexts: WORLD | SAFARI },
     // Menu keys.
     Control { name: "return", key: Key::Return, shape: Shape::Circle { cx: 0.500, cy: 0.945, r: 0.032 }, label: Label::Text("OK"), contexts: WORLD | BATTLE | SAFARI },
@@ -209,6 +212,7 @@ pub const NEW_CONTROLS: &[Control] = &[
     Control { name: "alpha7", key: Key::Alpha7, shape: Shape::Circle { cx: 0.588, cy: 0.055, r: 0.020 }, label: Label::Text("7"), contexts: WORLD | SAFARI },
     // Menu / misc keys (second row along the top).
     Control { name: "space", key: Key::Space, shape: Shape::Circle { cx: 0.300, cy: 0.145, r: 0.022 }, label: Label::Text("PKM"), contexts: WORLD | BATTLE | SAFARI },
+    Control { name: "huir", key: Key::Space, shape: Shape::Circle { cx: 0.060, cy: 0.180, r: 0.026 }, label: Label::Text("Huir"), contexts: LAN },
     Control { name: ROTATE_NAME, key: Key::Z, shape: Shape::Circle { cx: 0.935, cy: 0.150, r: 0.036 }, label: Label::Text("Girar"), contexts: 0 },
     Control { name: "f1", key: Key::F1, shape: Shape::Circle { cx: 0.935, cy: 0.300, r: 0.036 }, label: Label::Text("F1"), contexts: 0 },
     Control { name: "box_z", key: Key::Z, shape: Shape::Circle { cx: 0.865, cy: 0.851, r: 0.033 }, label: Label::Text("Z"), contexts: 0 },
@@ -216,7 +220,7 @@ pub const NEW_CONTROLS: &[Control] = &[
     Control { name: "box_s", key: Key::S, shape: Shape::Circle { cx: 0.712, cy: 0.700, r: 0.026 }, label: Label::Text("S"), contexts: 0 },
     Control { name: "box_o", key: Key::O, shape: Shape::Circle { cx: 0.712, cy: 0.840, r: 0.026 }, label: Label::Text("O"), contexts: 0 },
     Control { name: "o", key: Key::O, shape: Shape::Circle { cx: 0.372, cy: 0.145, r: 0.022 }, label: Label::Text("O"), contexts: WORLD | BATTLE | SAFARI },
-    Control { name: "m", key: Key::M, shape: Shape::Circle { cx: 0.444, cy: 0.145, r: 0.022 }, label: Label::Text("M"), contexts: WORLD | BATTLE | SAFARI },
+    Control { name: "m", key: Key::M, shape: Shape::Circle { cx: 0.444, cy: 0.145, r: 0.022 }, label: Label::Text("M"), contexts: WORLD | BATTLE | SAFARI | LAN },
     Control { name: "e", key: Key::E, shape: Shape::Circle { cx: 0.516, cy: 0.145, r: 0.022 }, label: Label::Text("E"), contexts: WORLD | BATTLE | SAFARI },
     Control { name: "chat", key: Key::T, shape: Shape::Circle { cx: 0.588, cy: 0.145, r: 0.022 }, label: Label::Text("Chat"), contexts: WORLD | BATTLE | SAFARI },
     Control { name: "g", key: Key::G, shape: Shape::Circle { cx: 0.804, cy: 0.055, r: 0.020 }, label: Label::Text("G"), contexts: WORLD },
@@ -225,16 +229,16 @@ pub const NEW_CONTROLS: &[Control] = &[
     // Main actions, in the diamond a gamepad's face buttons use: the main one at the bottom, cancel
     // to the right, and the other two on the left and on top. The cluster is about the size of the
     // movement joystick and sits at the same height, so the two thumbs fall in the same place.
-    Control { name: "z", key: Key::Z, shape: Shape::Circle { cx: 0.865, cy: 0.851, r: 0.033 }, label: Label::Text("Z"), contexts: WORLD | BATTLE | CHOICE | MENU_NAV },
-    Control { name: "x", key: Key::X, shape: Shape::Circle { cx: 0.933, cy: 0.700, r: 0.033 }, label: Label::Text("X"), contexts: WORLD | BATTLE | CHOICE | MENU_NAV },
-    Control { name: "c", key: Key::C, shape: Shape::Circle { cx: 0.797, cy: 0.700, r: 0.033 }, label: Label::Text("C"), contexts: WORLD | BATTLE },
-    Control { name: "v", key: Key::V, shape: Shape::Circle { cx: 0.865, cy: 0.549, r: 0.033 }, label: Label::Text("V"), contexts: WORLD | BATTLE },
+    Control { name: "z", key: Key::Z, shape: Shape::Circle { cx: 0.865, cy: 0.851, r: 0.033 }, label: Label::Text("Z"), contexts: WORLD | BATTLE | CHOICE | MENU_NAV | LAN },
+    Control { name: "x", key: Key::X, shape: Shape::Circle { cx: 0.933, cy: 0.700, r: 0.033 }, label: Label::Text("X"), contexts: WORLD | BATTLE | CHOICE | MENU_NAV | LAN },
+    Control { name: "c", key: Key::C, shape: Shape::Circle { cx: 0.797, cy: 0.700, r: 0.033 }, label: Label::Text("C"), contexts: WORLD | BATTLE | LAN },
+    Control { name: "v", key: Key::V, shape: Shape::Circle { cx: 0.865, cy: 0.549, r: 0.033 }, label: Label::Text("V"), contexts: WORLD | BATTLE | LAN },
     // Secondary.
     Control { name: "b", key: Key::B, shape: Shape::Circle { cx: 0.712, cy: 0.840, r: 0.026 }, label: Label::Text("B"), contexts: BATTLE | SAFARI },
-    Control { name: "s", key: Key::S, shape: Shape::Circle { cx: 0.712, cy: 0.700, r: 0.026 }, label: Label::Text("S"), contexts: BATTLE },
+    Control { name: "s", key: Key::S, shape: Shape::Circle { cx: 0.712, cy: 0.700, r: 0.026 }, label: Label::Text("S"), contexts: BATTLE | LAN },
     // Holding this opens the party wheel (see below): each slot is one Pokémon of the team.
-    Control { name: PARTY_NAME, key: Key::Alpha1, shape: Shape::Circle { cx: 0.300, cy: 0.760, r: 0.038 }, label: Label::Text("SEL"), contexts: BATTLE },
-    Control { name: "a", key: Key::A, shape: Shape::Circle { cx: 0.640, cy: 0.900, r: 0.024 }, label: Label::Text("A"), contexts: WORLD | BATTLE | SAFARI },
+    Control { name: PARTY_NAME, key: Key::Alpha1, shape: Shape::Circle { cx: 0.300, cy: 0.760, r: 0.038 }, label: Label::Text("SEL"), contexts: BATTLE | LAN },
+    Control { name: "a", key: Key::A, shape: Shape::Circle { cx: 0.640, cy: 0.900, r: 0.024 }, label: Label::Text("A"), contexts: WORLD | BATTLE | SAFARI | LAN },
     Control { name: "n", key: Key::N, shape: Shape::Circle { cx: 0.640, cy: 0.760, r: 0.024 }, label: Label::Text("N"), contexts: WORLD | SAFARI },
     // Menu keys.
     Control { name: "return", key: Key::Return, shape: Shape::Circle { cx: 0.500, cy: 0.945, r: 0.032 }, label: Label::Text("OK"), contexts: WORLD | BATTLE | SAFARI },
@@ -465,7 +469,7 @@ pub fn effective_shape(index: usize) -> Shape {
 
 #[derive(Clone, Copy, Debug)]
 struct LayoutOverride {
-    context: u8,
+    context: u16,
     name: &'static str,
     x: f32,
     y: f32,
@@ -484,9 +488,9 @@ pub fn load_layout(text: &str) {
             let fields: Vec<_> = line.split_whitespace().collect();
             if fields.len() != 6 { continue }
             let context = match fields[0] {
-                "world" => WORLD, "battle" => BATTLE, "dialog" => DIALOG, "character" => CHARACTER, "choice" => CHOICE, "safari" => SAFARI, "menu_nav" => MENU_NAV, "menu" => MENU, _ => continue,
+                "world" => WORLD, "battle" => BATTLE, "lan" => LAN, "dialog" => DIALOG, "character" => CHARACTER, "choice" => CHOICE, "safari" => SAFARI, "menu_nav" => MENU_NAV, "menu" => MENU, _ => continue,
             };
-            let name = if fields[1] == JOYSTICK_NAME && context & (WORLD | BATTLE | CHOICE | MENU_NAV) != 0 {
+            let name = if fields[1] == JOYSTICK_NAME && context & (WORLD | BATTLE | CHOICE | MENU_NAV | LAN) != 0 {
                 JOYSTICK_NAME
             } else if let Some(c) = CLASSIC_CONTROLS.iter().find(|c| c.name == fields[1]) {
                 c.name
@@ -507,7 +511,7 @@ fn layout_override(name: &str) -> Option<LayoutOverride> {
         .or_else(|| profile_default(name, context))
 }
 
-fn profile_default(name: &str, context: u8) -> Option<LayoutOverride> {
+fn profile_default(name: &str, context: u16) -> Option<LayoutOverride> {
     let (name, x, y) = match (context, name) {
         (WORLD, "space") => ("space", 0.300, 0.050),
         (WORLD, "o") => ("o", 0.372, 0.050),
@@ -528,6 +532,9 @@ fn profile_default(name: &str, context: u8) -> Option<LayoutOverride> {
         (BATTLE, "m") => ("m", 0.860, 0.330),
         (BATTLE, "a") => ("a", 0.755, 0.448),
         (BATTLE, "s") => ("s", 0.700, 0.650),
+        (LAN, "m") => ("m", 0.860, 0.330),
+        (LAN, "a") => ("a", 0.755, 0.448),
+        (LAN, "s") => ("s", 0.700, 0.650),
         _ => return None,
     };
     Some(LayoutOverride {context, name, x, y, scale: 1.0, visible: true})
@@ -807,7 +814,23 @@ fn log_state_change(room: i32) {
 fn log_state_change(_room: i32) {}
 
 /// Which group of controls the current game state needs.
-pub fn current_context() -> u8 {
+pub fn current_context() -> u16 {
+    // 7.3.30: en Herramientas solo cruceta y botones de accion; en el probador de ataques, solo
+    // dentro del combate.
+    match crate::game::nj_tool_mode() {
+        1 => return CHOICE,
+        2 => {
+            return if matches!(
+                ROOM.load(Ordering::Relaxed),
+                f3r::room::BATTLE | f3r::room::BATTLE_AQUA | f3r::room::BATTLE_LAVA
+            ) {
+                CHOICE
+            } else {
+                MENU
+            }
+        },
+        _ => {},
+    }
     // A dialogue box takes over the overlay: only the buttons that go with it are shown, so the text
     // and the portrait stay readable.
     if dialogue_open() {
@@ -869,7 +892,9 @@ pub fn current_context() -> u8 {
             }
         },
         // The three battle rooms share one control set.
-        f3r::room::BATTLE_AQUA | f3r::room::BATTLE | f3r::room::BATTLE_LAVA => BATTLE,
+        f3r::room::BATTLE_AQUA | f3r::room::BATTLE | f3r::room::BATTLE_LAVA => {
+            if BATTLE_ROLE.load(Ordering::Relaxed) != 0 { LAN } else { BATTLE }
+        },
         // The Safari Zone's catching room keeps the map's buttons bar the stick and the attacks.
         f3r::room::SAFARI => SAFARI,
         // The puzzle uses only its three buttons; everything else steps aside.
@@ -908,6 +933,10 @@ pub fn is_active(index: usize) -> bool {
     if overlay_style() == OverlayStyle::None {
         return false
     }
+    // 7.3.27: en Herramientas tambien los botones V (volar) y C (dormir).
+    if crate::game::nj_tool_active() && matches!(controls()[index].name, "v" | "c") {
+        return current_context() == CHOICE && !pad_active() && !info_window_open()
+    }
     if ROOM.load(Ordering::Relaxed) == PUZZLE_ROOM
         && matches!(controls()[index].name, ROTATE_NAME | "f1" | "x")
     {
@@ -923,7 +952,7 @@ pub fn is_active(index: usize) -> bool {
     if classic {
         if current_context() == WORLD && controls()[index].name.starts_with("alpha") { return false }
         if controls()[index].name == crate::field_controls::NAME && current_context() != WORLD { return false }
-        if controls()[index].name == PARTY_NAME && current_context() != BATTLE { return false }
+        if controls()[index].name == PARTY_NAME && current_context() & (BATTLE | LAN) == 0 { return false }
         if layout_override(controls()[index].name).is_some_and(|entry| !entry.visible) { return false }
     }
     if pad_active() || info_window_open()
@@ -966,14 +995,14 @@ pub fn movement_active() -> bool {
     overlay_style() != OverlayStyle::None
         && !pad_active()
         && !info_window_open()
-        && current_context() & (WORLD | BATTLE | CHOICE | MENU_NAV) != 0
+        && current_context() & (WORLD | BATTLE | CHOICE | MENU_NAV | LAN) != 0
 }
 
 /// The joystick drives the arrow keys. Used by the classic overlay.
 pub fn joystick_active() -> bool {
     !pad_active() && !info_window_open() && joystick_visible()
         && overlay_style() != OverlayStyle::None
-        && current_context() & (WORLD | BATTLE | CHOICE | MENU_NAV) != 0
+        && current_context() & (WORLD | BATTLE | CHOICE | MENU_NAV | LAN) != 0
 }
 
 /// Returns the index of the control containing the point, if any. The point is normalised, but the

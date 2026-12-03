@@ -20,6 +20,7 @@ use std::{
 };
 
 pub mod bridge;
+pub mod lan;
 pub mod failure;
 pub mod roz;
 

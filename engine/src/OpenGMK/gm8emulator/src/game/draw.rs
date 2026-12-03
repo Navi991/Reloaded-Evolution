@@ -1,7 +1,7 @@
 use crate::{
     asset::{self, font, Font},
     compat::f3r,
-    game::{Game, GetAsset, PlayType, Version, ONLINE_CONNECTED_NOTICE},
+    game::{Game, GetAsset, PlayType, Version},
     gml,
     math::Real,
     render::BlendType,
@@ -298,6 +298,18 @@ impl Game {
         if self.online_notice_open {
             self.draw_online_connection_notice();
         }
+        if self.nj_lan_menu.is_some() {
+            self.nj_draw_lan_menu();
+        }
+        if let Some(selected) = self.nj_reconnect {
+            self.draw_interaction_panel(
+                "Navilan",
+                "Se perdió la conexión con el host.",
+                &["Reconectar", "Seguir sin conexión"],
+                Some(selected),
+                2,
+            );
+        }
         if self.trade.is_some() {
             self.draw_trade();
         }
@@ -356,7 +368,7 @@ impl Game {
         self.draw_string(
             Real::from(center),
             Real::from(f64::from(y1) + 5.0),
-            gml::String::from(title),
+            gml::String::from(nj_latin1(title).as_slice()),
             None,
             None,
             Real::from(1.0),
@@ -369,7 +381,7 @@ impl Game {
             self.draw_string(
                 Real::from(center),
                 Real::from(f64::from(y1) + 24.0),
-                gml::String::from(body),
+                gml::String::from(nj_latin1(body).as_slice()),
                 None,
                 Some((x2 - x1 - 16).max(1)),
                 Real::from(1.0),
@@ -401,7 +413,7 @@ impl Game {
             self.draw_string(
                 Real::from(f64::from(rx1 + rx2) * 0.5),
                 Real::from(f64::from(ry1) + 2.0),
-                gml::String::from(*label),
+                gml::String::from(nj_latin1(label).as_slice()),
                 None,
                 None,
                 Real::from(1.0),
@@ -512,24 +524,33 @@ impl Game {
             _ => "regalarte un Pokemon",
         };
         let body = format!("{name} quiere {action}.#Aceptas?");
-        let title = "Solicitud online";
+        let title = "Solicitud LAN";
         self.draw_interaction_panel(&title, &body, &["Si", "No"], Some(self.interaction_menu_selection), 2);
     }
 
     fn draw_interaction_response(&mut self) {
         let Some((message, _)) = self.interaction_response.as_ref() else { return };
         let message = message.clone();
-        self.draw_interaction_panel("Reloaded Online", &message, &[], None, 0);
+        self.draw_interaction_panel("Navilan", &message, &[], None, 0);
     }
 
     fn draw_online_connection_notice(&mut self) {
         self.draw_interaction_panel(
             "Reloaded Online",
-            ONLINE_CONNECTED_NOTICE,
+            &crate::reloaded_online::nj_welcome(),
             &["Aceptar"],
             Some(0),
             6,
         );
+    }
+
+    fn nj_draw_lan_menu(&mut self) {
+        let options = self.nj_lan_options();
+        let found = self.nj_lan_menu.as_ref().map(|list| list.len()).unwrap_or(0);
+        let body = if found == 0 { "No hay partidas en tu red." } else { "Partidas encontradas en tu red:" };
+        let labels: Vec<&str> = options.iter().map(|label| label.as_str()).collect();
+        let selected = self.nj_lan_sel;
+        self.draw_interaction_panel("Mundo LAN", body, &labels, Some(selected), 2);
     }
 
     fn draw_mods_button(&mut self) {
@@ -744,15 +765,18 @@ impl Game {
         self.renderer.draw_roundrect(x1 as f64, y1 as f64, x2 as f64, y2 as f64, 0xffffff, 0xffffff, 0.45, true);
         let center = f64::from(x1 + x2) * 0.5;
         self.draw_colour = Colour::new(1.0, 1.0, 1.0);
-        self.draw_string(Real::from(center), Real::from(f64::from(y1) + 5.0), gml::String::from("Jugadores online"), None, None, Real::from(1.0), Real::from(1.0), Real::from(0.0), None, Real::from(1.0));
-        let entries = self.reloaded_online.world_list().to_vec();
+        self.draw_string(Real::from(center), Real::from(f64::from(y1) + 5.0), gml::String::from("Jugadores LAN"), None, None, Real::from(1.0), Real::from(1.0), Real::from(0.0), None, Real::from(1.0));
+        let mut entries = self.reloaded_online.world_list().to_vec();
+        if entries.is_empty() {
+            entries = self.reloaded_online.nj_local_list(self.room.id);
+        }
         if entries.is_empty() {
             self.draw_colour = Colour::new(0.75, 0.75, 0.75);
             self.draw_string(Real::from(center), Real::from(f64::from(y1) + 34.0), gml::String::from("Cargando o sin jugadores..."), None, None, Real::from(1.0), Real::from(1.0), Real::from(0.0), None, Real::from(1.0));
         } else {
             for (index, line) in entries.iter().take(10).enumerate() {
                 self.draw_colour = Colour::new(0.9, 0.9, 0.9);
-                self.draw_string(Real::from(f64::from(x1) + 12.0), Real::from(f64::from(y1) + 30.0 + index as f64 * 16.0), gml::String::from(line.as_str()), None, None, Real::from(1.0), Real::from(1.0), Real::from(0.0), None, Real::from(1.0));
+                self.draw_string(Real::from(center), Real::from(f64::from(y1) + 30.0 + index as f64 * 16.0), gml::String::from(line.as_str()), None, None, Real::from(1.0), Real::from(1.0), Real::from(0.0), None, Real::from(1.0));
             }
         }
         self.draw_colour = Colour::new(0.7, 0.7, 0.7);
@@ -795,7 +819,7 @@ impl Game {
         self.renderer.draw_roundrect(x1 as f64, y1 as f64, x2 as f64, y2 as f64, 0xffffff, 0xffffff, 0.45, true);
         let center = f64::from(x1 + x2) * 0.5;
         self.draw_colour = Colour::new(1.0, 1.0, 1.0);
-        self.draw_string(Real::from(center), Real::from(f64::from(y1) + 8.0), gml::String::from("Chat online"), None, None, Real::from(1.0), Real::from(1.0), Real::from(0.0), None, Real::from(1.0));
+        self.draw_string(Real::from(center), Real::from(f64::from(y1) + 8.0), gml::String::from("Chat LAN"), None, None, Real::from(1.0), Real::from(1.0), Real::from(0.0), None, Real::from(1.0));
         let text = String::from_utf8_lossy(self.keyboard_string.as_ref()).to_string();
         self.draw_colour = Colour::new(0.95, 0.95, 0.95);
         self.draw_string(Real::from(center), Real::from(f64::from(y1) + 40.0), gml::String::from(text.as_str()), None, None, Real::from(1.0), Real::from(1.0), Real::from(0.0), None, Real::from(1.0));
@@ -866,7 +890,7 @@ impl Game {
             Real::from(1.0),
         );
 
-        let options = ["Local", "Mundo online (Zibelan)", "Cancelar"];
+        let options = self.nj_menu_options();
         for (index, label) in options.iter().enumerate() {
             let (rx1, ry1, rx2, ry2) = self.online_menu_row(index);
             let selected = index == self.online_menu_selection;
@@ -886,7 +910,7 @@ impl Game {
             self.draw_string(
                 Real::from(f64::from(rx1 + rx2) * 0.5),
                 Real::from(f64::from(ry1) + 2.0),
-                gml::String::from(*label),
+                gml::String::from(nj_latin1(label).as_slice()),
                 None,
                 None,
                 Real::from(1.0),
@@ -1415,6 +1439,15 @@ impl Game {
         self.particles.draw_sort();
         let mut iter_part = self.particles.iter_by_drawing();
         let mut iter_part_v = iter_part.next(&self.particles);
+        if let Some(handle) = self.local_player_handle() {
+            let instance = self.room.instance_list.get(handle);
+            crate::reloaded_online::nj_note_local_depth(
+                self.room.id,
+                instance.y.get().into_inner(),
+                instance.depth.get().into_inner(),
+            );
+        }
+        self.nj_party_tick();
         self.reloaded_online.begin_draw();
         loop {
             match (iter_inst_v, iter_tile_v, iter_part_v) {
@@ -1510,7 +1543,9 @@ impl Game {
         }
 
         self.reloaded_online.draw_remaining(&mut self.renderer, &self.assets, self.room.id);
+        self.nj_draw_busy();
         self.draw_online_labels();
+        self.nj_tool_draw();
 
         Ok(())
     }
@@ -1521,6 +1556,7 @@ impl Game {
         }
         let local_name = self.reloaded_online.local_name().to_string();
         let local_say = self.reloaded_online.local_say().map(str::to_string);
+        let nj_waiting = self.reloaded_online.nj_waiting_text();
         let remote_overlays = self.reloaded_online.remote_overlays(self.room.id, &self.assets);
         if remote_overlays.is_empty() {
             return
@@ -1587,6 +1623,8 @@ impl Game {
                 self.draw_online_label(x, top - 2.0, &local_name, 0x00ffff);
                 if let Some(text) = &local_say {
                     self.draw_online_bubble(x, top - 16.0, text);
+                } else if let Some(text) = &nj_waiting {
+                    self.nj_draw_dark_bubble(x, top - 16.0, text);
                 }
             }
         }
@@ -1681,6 +1719,42 @@ impl Game {
             }
         }
         self.draw_online_bubble(x, y + 8.0, "!");
+    }
+
+    fn nj_draw_dark_bubble(&mut self, x: f64, y: f64, text: &str) {
+        let escaped = text.replace('#', "\\#");
+        let text: gml::String = escaped.as_str().into();
+        let (text_width, text_height) = self.get_string_size(text.clone(), None, Some(170));
+        let width = f64::from(text_width.min(170)) + 12.0;
+        let height = f64::from(text_height) + 8.0;
+        let x1 = (x - width * 0.5).round();
+        let y1 = (y - 6.0 - height).round();
+        let old_depth = self.renderer.get_depth();
+        self.renderer.set_depth(-13001.0);
+        self.renderer.draw_roundrect(x1, y1, x1 + width, y1 + height, 0, 0, 0.75, false);
+        self.renderer.draw_roundrect(x1, y1, x1 + width, y1 + height, 0xffffff, 0xffffff, 0.45, true);
+        let old_colour = self.draw_colour;
+        let old_halign = self.draw_halign;
+        let old_valign = self.draw_valign;
+        self.draw_colour = Colour::new(1.0, 1.0, 1.0);
+        self.draw_halign = Halign::Middle;
+        self.draw_valign = Valign::Top;
+        self.draw_string(
+            Real::from(x),
+            Real::from(y1 + 4.0),
+            text,
+            None,
+            Some(170),
+            Real::from(1.0),
+            Real::from(1.0),
+            Real::from(0.0),
+            None,
+            Real::from(1.0),
+        );
+        self.draw_colour = old_colour;
+        self.draw_halign = old_halign;
+        self.draw_valign = old_valign;
+        self.renderer.set_depth(old_depth);
     }
 
     fn draw_online_bubble(&mut self, x: f64, y: f64, text: &str) {
@@ -1882,5 +1956,47 @@ impl Game {
 
             cursor_y += line_height;
         }
+    }
+}
+
+/// NJ-Lan: las fuentes del juego van en Latin-1; asi "conexion" con tilde no sale como "Ã³".
+fn nj_latin1(text: &str) -> Vec<u8> {
+    text.chars().map(|c| if (c as u32) < 256 { c as u32 as u8 } else { b'?' }).collect()
+}
+
+
+impl Game {
+    /// 7.3.26: panel de Herramientas, encima de todo lo demas.
+    pub(crate) fn nj_tool_draw(&mut self) {
+        if !super::nj_tool_running() {
+            return
+        }
+        let old_font = self.draw_font_id;
+        let old_colour = self.draw_colour;
+        let old_alpha = self.draw_alpha;
+        let old_halign = self.draw_halign;
+        let old_valign = self.draw_valign;
+        let old_depth = self.renderer.get_depth();
+        let old_depth_test = self.renderer.get_depth_test();
+        let old_write_depth = self.renderer.get_write_depth();
+        let old_alpha_blending = self.renderer.get_alpha_blending();
+        let old_blend_mode = self.renderer.get_blend_mode();
+        self.renderer.set_draw_offset(0.0, 0.0);
+        self.renderer.set_depth(-32000.0);
+        self.renderer.set_depth_test(false);
+        self.renderer.set_write_depth(false);
+        self.renderer.set_alpha_blending(true);
+        self.renderer.set_blend_mode(BlendType::SrcAlpha, BlendType::InvSrcAlpha);
+        self.nj_tool_run(2);
+        self.renderer.set_depth(old_depth);
+        self.renderer.set_depth_test(old_depth_test);
+        self.renderer.set_write_depth(old_write_depth);
+        self.renderer.set_alpha_blending(old_alpha_blending);
+        self.renderer.set_blend_mode(old_blend_mode.0, old_blend_mode.1);
+        self.draw_font_id = old_font;
+        self.draw_colour = old_colour;
+        self.draw_alpha = old_alpha;
+        self.draw_halign = old_halign;
+        self.draw_valign = old_valign;
     }
 }

@@ -30,6 +30,8 @@ data class SaveSlot(
 data class SlotArt(
     val portraitPath: String? = null,
     val pkmnPath: String? = null,
+    val party: List<String?> = emptyList(),
+    val bigPath: String? = null,
 )
 
 data class ModEntry(
@@ -91,6 +93,19 @@ interface GameStore {
     suspend fun deleteGame(): Result<Unit>
     fun saveSlots(): List<SaveSlot>
     fun slotArt(slot: SaveSlot): SlotArt = SlotArt()
+    fun lastSlot(): Int? = null
+    fun zibelanMode(): Boolean = false
+    /** Skin de la partida (1-361): la pedida si hay, si no la que tenia al guardar. */
+    fun skinOf(slot: Int): Int? = null
+    fun pendingSkin(slot: Int): Int? = null
+    fun skinAvailable(skin: Int): Boolean = false
+    fun requestSkin(slot: Int, skin: Int) {}
+    fun toolAvailable(): Boolean = false
+    fun requestTool() {}
+    fun skinPreview(skin: Int): String? = null
+    fun setZibelanMode(on: Boolean) {}
+    /** 0 = compatible, 1 = juego distinto, 2 = sin conexion. */
+    fun zibelanCheck(): Int = 2
     fun importSlot(file: PickedFile, index: Int): Result<Int>
     fun deleteSlot(index: Int): Result<Unit>
     fun exportSlot(index: Int): Result<PickedFile>
@@ -101,6 +116,10 @@ interface GameStore {
     fun setModsEnabled(enabled: Boolean)
     fun importMod(file: PickedFile): Result<String>
     fun setModEnabled(entry: ModEntry, enabled: Boolean)
+    fun deleteMod(entry: ModEntry): Result<Unit> = Result.failure(IllegalStateException("No disponible."))
+    /** 7.3.40: "original" o "evolution", segun el mod que este encendido. */
+    fun savesMode(): String = "original"
+    fun bringOriginalSaves(): Result<Int> = Result.failure(IllegalStateException("No disponible."))
     fun logText(): String
 }
 

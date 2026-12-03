@@ -47,7 +47,11 @@ internal class LoadingOverlayView @JvmOverloads constructor(
         color = Color.argb(34, 255, 255, 255)
     }
     private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(238, 244, 249, 255)
+        color = Color.rgb(127, 227, 255)
+    }
+    private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = android.graphics.Typeface.create(ResourcesCompat.getFont(context, R.font.google_sans_flex) ?: android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        letterSpacing = 0.06f
     }
     private val logoRect = RectF()
     private val trackRect = RectF()
@@ -90,10 +94,10 @@ internal class LoadingOverlayView @JvmOverloads constructor(
             width.toFloat(),
             height.toFloat(),
             intArrayOf(
-                Color.rgb(5, 5, 6),
-                Color.rgb(18, 19, 21),
-                Color.rgb(29, 30, 33),
-                Color.rgb(9, 9, 10),
+                Color.rgb(5, 8, 16),
+                Color.rgb(9, 14, 28),
+                Color.rgb(14, 20, 40),
+                Color.rgb(7, 11, 22),
             ),
             floatArrayOf(0f, 0.34f, 0.68f, 1f),
             Shader.TileMode.CLAMP,
@@ -103,7 +107,7 @@ internal class LoadingOverlayView @JvmOverloads constructor(
             width * 0.16f,
             height * 0.04f,
             radius,
-            intArrayOf(Color.argb(42, 255, 255, 255), Color.TRANSPARENT),
+            intArrayOf(Color.argb(70, 56, 189, 248), Color.TRANSPARENT),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP,
         )
@@ -111,7 +115,7 @@ internal class LoadingOverlayView @JvmOverloads constructor(
             width * 0.98f,
             height * 0.22f,
             maxOf(width, height).toFloat() * 0.52f,
-            intArrayOf(Color.argb(22, 255, 255, 255), Color.TRANSPARENT),
+            intArrayOf(Color.argb(60, 192, 132, 252), Color.TRANSPARENT),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP,
         )
@@ -133,7 +137,7 @@ internal class LoadingOverlayView @JvmOverloads constructor(
         val logoGap = dp(18f)
         val barGap = dp(18f)
         val barHeight = dp(3f).coerceAtLeast(2f)
-        val blockHeight = logoSize + logoGap + textHeight + barGap + barHeight
+        val blockHeight = logoSize + logoGap + dp(34f) + textHeight + barGap + barHeight
         val top = (height - blockHeight) / 2f - height * 0.02f
         val centerX = width / 2f
         val wave = ((sin(phase * TWO_PI - PI.toFloat() / 2f) + 1f) / 2f)
@@ -149,7 +153,19 @@ internal class LoadingOverlayView @JvmOverloads constructor(
             canvas.drawBitmap(it, null, logoRect, logoPaint)
         }
 
-        val baseline = logoRect.bottom + logoGap - metrics.ascent
+        // Reloaded Evolution: titulo amarillo + violeta bajo el logo
+        val titleSize = dp(22f)
+        titlePaint.textSize = titleSize
+        titlePaint.textAlign = Paint.Align.LEFT
+        val w1 = titlePaint.measureText("RELOADED ")
+        val w2 = titlePaint.measureText("EVOLUTION")
+        val titleBase = logoRect.bottom + logoGap + titleSize
+        val startX = centerX - (w1 + w2) / 2f
+        titlePaint.color = Color.rgb(253, 224, 71)
+        canvas.drawText("RELOADED ", startX, titleBase, titlePaint)
+        titlePaint.color = Color.rgb(192, 132, 252)
+        canvas.drawText("EVOLUTION", startX + w1, titleBase, titlePaint)
+        val baseline = titleBase + dp(12f) - metrics.ascent
         canvas.drawText(LOADING_LABEL, centerX, baseline, textPaint)
 
         val barWidth = min(dp(184f), width * 0.30f)

@@ -18,7 +18,7 @@ object TouchSprites {
     fun validKey(id:String)=id in keys
     fun effectiveKey(id:String,profile:TouchProfile,values:Map<String,String>):String=storageKey(id,profile).takeIf {it in values}?:id
     fun bundledAsset(id: String, profile: TouchProfile): String? =
-        if (profile == TouchProfile.BATTLE && id in setOf("a", "m", "e")) "battle__${id}.png" else target(id).asset
+        if ((profile == TouchProfile.BATTLE || profile == TouchProfile.LAN) && id in setOf("a", "m", "e")) "battle__${id}.png" else target(id).asset
     private val hashPattern = Regex("[0-9a-f]{64}")
     const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
     fun target(id: String) = targets.firstOrNull { validKey(id) && it.id == baseId(id) } ?: throw IOException("Control desconocido en el paquete.")

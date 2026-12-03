@@ -639,6 +639,15 @@ impl AudioManager {
         }
     }
 
+    /// NJ-Lan: musica actual (id, en bucle) para devolverla al salir del combate.
+    pub fn nj_sound_ids(&self) -> Vec<i32> {
+        self.end_times.keys().copied().collect()
+    }
+
+    pub fn nj_music(&self) -> Option<(i32, bool)> {
+        self.multimedia_end.map(|(id, end)| (id, end.is_none()))
+    }
+
     pub fn state(&self) -> AudioState {
         AudioState {
             global_volume: self.global_volume.clone(),
@@ -710,4 +719,10 @@ pub fn set_focus_paused(paused: bool) {
 // Note that the minimum possible output from this function is 0.001. I think that's accurate to GM8.
 pub(crate) fn make_volume(vol: f64) -> f32 {
     1000.0f64.powf(vol.clamp(0.0, 1.0) - 1.0) as f32
+}
+
+/// 7.3.32: silencio total de la salida (probador de ataques mientras prepara el combate).
+#[cfg(target_os = "android")]
+pub fn nj_mute(on: bool) {
+    aaudio::nj_mute(on)
 }

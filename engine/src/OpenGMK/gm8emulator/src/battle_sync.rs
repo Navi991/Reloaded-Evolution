@@ -48,7 +48,7 @@ pub const WAIT_NOTICE_AFTER: Duration = Duration::from_millis(500);
 /// The GML wait loop allows Escape after attempt 25.
 pub const WAIT_ESCAPE_AFTER: Duration = Duration::from_millis(520);
 /// `NetFrameBegin` gives up after 3000 blocking fetches of up to 20 ms.
-pub const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+pub const WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What the waiting side should do at a given elapsed time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

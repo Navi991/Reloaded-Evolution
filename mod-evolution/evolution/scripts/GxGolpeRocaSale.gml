@@ -1,0 +1,1 @@
+var BR; if(!instance_exists(creator))exit; BR=make_color_rgb(170,120,70); effect_create_above(ef_ring,creator.x,creator.y,0,BR); effect_create_above(ef_smokeup,creator.x,creator.bbox_bottom,1,make_color_rgb(160,140,115)); effect_create_above(ef_spark,creator.x,creator.y-6,1,c_white); 

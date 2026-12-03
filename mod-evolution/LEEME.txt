@@ -11,10 +11,11 @@ Qué trae:
 - Gigamax fuera de combate.
 - Iconos pequeños de las formas Gigamax (normal y shiny) en los menús.
 - Grito de Charizard Gigamax.
+- Animaciones nuevas de Golpe Roca, Colmillo Ígneo y Carga Dragón.
+- Saltarse la intro ("¿Ya has jugado antes?").
+- Sprites nuevos de Mark (data/char_custom).
 
-No trae todavía: la historia de Isla Cénit, las animaciones nuevas de Golpe Roca,
-Colmillo Ígneo y Carga Dragón, el salto de la intro, los sprites nuevos de Mark,
-ni quitar la calavera al debilitarse.
+No trae todavía: la historia de Isla Cénit ni quitar la calavera al debilitarse.
 
 Cómo funciona: scripts/*.gml cambia los scripts del juego con el mismo nombre y añade
 los que no existen (los Gx*). Los scripts nuevos se llaman por su nombre, así que no

@@ -325,6 +325,57 @@ pub mod script {
     pub const NET_TEAM_SPRITES: &[u8] = b"NetTeamSprites";
     pub const GUARDAR_PARTIDA_NAME: &[u8] = b"GuardarPartida";
 
+    /// Las ventanas del juego por su nombre. Los números de arriba son los de 1.9.2.2; en otras
+    /// versiones (1.9.3 renumeró todos los scripts) se buscan por nombre al arrancar.
+    pub const MODALS: &[(i32, &[u8])] = &[
+        (MODAL_DIALOG_PORTRAIT, b"Dialogo"),
+        (MODAL_DIALOG_MOBILE, b"DialogoMovil"),
+        (MODAL_DIALOG_PLAIN, b"DialogoSimple"),
+        (MODAL_PREFERENCES, b"GetBigSelection"),
+        (MODAL_TEXT_ENTRY, b"GetDialogString"),
+        (MODAL_LIST, b"GetMenuSelection"),
+        (MODAL_DIFFICULTY, b"GetSelection"),
+        (MODAL_QUESTION, b"ShowDialogQuestion"),
+        (MODAL_QUESTION_LARGE, b"ShowDialogQuestionBig"),
+    ];
+
+    static REMAP: std::sync::RwLock<Vec<(i32, i32)>> = std::sync::RwLock::new(Vec::new());
+
+    /// Apunta el número real de cada ventana en el juego cargado (`find` da el índice por nombre).
+    pub fn set_game_ids(find: impl Fn(&[u8]) -> Option<i32>) {
+        let mut map = Vec::new();
+        for (canonical, name) in MODALS {
+            if let Some(real) = find(name) {
+                if real != *canonical {
+                    map.push((real, *canonical));
+                }
+            }
+        }
+        if !map.is_empty() {
+            eprintln!("[compat] {} ventanas del juego con otro número (otra versión)", map.len());
+        }
+        if let Ok(mut w) = REMAP.write() {
+            *w = map;
+        }
+    }
+
+    /// Traduce el número real de una ventana al de 1.9.2.2, que es el que usa el motor.
+    pub fn canonical(id: i32) -> i32 {
+        if let Ok(map) = REMAP.read() {
+            for (real, canonical) in map.iter() {
+                if *real == id {
+                    return *canonical
+                }
+            }
+            if MODALS.iter().any(|(c, _)| *c == id) && !map.is_empty() {
+                // Un número viejo que en esta versión es otro script: sigue siendo una ventana
+                // abierta, pero no esa, así que se aparta del rango de los números conocidos.
+                return id + 1_000_000
+            }
+        }
+        id
+    }
+
     pub fn opens_dialogue(modal: i32) -> bool {
         matches!(modal, MODAL_DIALOG_PORTRAIT | MODAL_DIALOG_PLAIN | MODAL_DIALOG_MOBILE)
     }

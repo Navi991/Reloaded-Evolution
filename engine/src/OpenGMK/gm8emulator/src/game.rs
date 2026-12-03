@@ -715,6 +715,9 @@ impl Game {
         // Los mods de contenido se preparan antes de compilar: sus scripts cambian o se añaden aquí.
         crate::mods::prepare(program_directory);
         let scripts = crate::mods::append_new_scripts(scripts);
+        f3r::script::set_game_ids(|name| {
+            scripts.iter().position(|s| s.as_ref().is_some_and(|s| &*s.name.0 == name)).map(|i| i as i32)
+        });
 
         let mut compiler = Compiler::new();
         compiler.reserve_scripts(scripts.iter().flatten().count());
@@ -2752,7 +2755,7 @@ impl Game {
             return -1
         };
         match modal {
-            crate::gml::Value::Real(n) => n.into_inner() as i32,
+            crate::gml::Value::Real(n) => f3r::script::canonical(n.into_inner() as i32),
             _ => -4,
         }
     }
